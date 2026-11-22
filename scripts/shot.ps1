@@ -11,7 +11,7 @@
         а CopyFromScreen снимает физические пиксели, и кроп уезжает;
       * редиректы stdout/stderr — иначе GUI-процесс наследует pipe обёртки
         и она не завершается;
-      * окно должно быть GUI-подсистемы (см. windows_subsystem в app/src/main.rs),
+      * окно должно быть GUI-подсистемы (см. windows_subsystem в crates/app/src/main.rs),
         иначе MainWindowHandle цепляет консоль, а не окно приложения.
 
 .EXAMPLE

@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["core", "cli", "app"]
+members = ["crates/core", "crates/cli", "crates/app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.93"
-license = "MIT OR Apache-2.0"
+license = "Дом пустой, живите кто хочет!"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
