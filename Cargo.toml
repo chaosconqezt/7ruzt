@@ -5,20 +5,34 @@ members = ["crates/core", "crates/cli", "crates/app"]
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.100.1"
 license = "Дом пустой, живите кто хочет!"
+
+[workspace.dependencies]
+# Один крейт — весь UI-стек. Версия одна на всю семью.
+gpui-kit = "0.11.0"
+# Общая тема семейства: палитра, типографика, радиусы, focus и shadow.
+gpui-kit-theme = { path = "../gpui-kit-theme" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# GPUI в неоптимизированной сборке непригоден: layout, шейпинг текста и tessellation
-# без оптимизаций дают сотни миллисекунд на кадр — ввод в поле становится пыткой.
-# Собираем зависимости с оптимизацией даже в dev, свой крейт оставляем быстрым в сборке.
-# Это же рекомендует Zed для своих приложений.
+# Debug-профиль одинаковый во всех приложениях семьи: свой код не оптимизируем,
+# зависимости — да. GPUI в неоптимизированной сборке непригоден: layout, шейпинг
+# текста и tessellation дают сотни миллисекунд на кадр, ввод в поле становится
+# пыткой. Debug info — только таблицы строк.
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 3
 
-# Приложение тоже чуть оптимизируем: отладчик остаётся, но кадры перестают «жевать».
-[profile.dev]
-opt-level = 1
-debug = 1
+# Release-профиль одинаковый во всех приложениях семьи: минимальный бинарник.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+debug = false

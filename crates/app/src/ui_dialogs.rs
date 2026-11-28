@@ -1027,7 +1027,7 @@ impl MainWindow {
             .child(
                 ProgressBar::new("job-progress")
                     .value(percent as f32)
-                    .color(c.green)
+                    .color(c.success)
                     .h(px(18.)),
             );
 
@@ -1255,7 +1255,7 @@ impl MainWindow {
             h_flex()
                 .items_center()
                 .gap_2()
-                .child(Spinner::new().control_size().color(c.accent))
+                .child(Spinner::new().control_size().color(c.primary))
                 .child(
                     div()
                         .text_sm()
@@ -1679,8 +1679,8 @@ impl MainWindow {
                     .gap_2()
                     .child(
                         div()
-                            .bg(c.black)
-                            .text_color(c.white)
+                            .bg(c.fg)
+                            .text_color(c.bg)
                             .px_2()
                             .py_1()
                             .text_size(px(theme::font_size() * 1.7))
@@ -1689,7 +1689,7 @@ impl MainWindow {
                     .child(
                         div()
                             .border_2()
-                            .border_color(c.black)
+                            .border_color(c.fg)
                             .px_2()
                             .py_1()
                             .text_size(px(theme::font_size() * 1.7))
@@ -1712,7 +1712,7 @@ impl MainWindow {
                     .text_sm()
                     .text_color(c.muted)
                     .child("Оболочка: archiver-app 0.1 · ядро archiver-core")
-                    .child("UI: gpui-kit 0.9.1"),
+                    .child("UI: gpui-kit 0.11.0 · тема: gpui-kit-theme"),
             );
 
         let footer = h_flex()

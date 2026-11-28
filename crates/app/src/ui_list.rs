@@ -109,7 +109,7 @@ fn drag_ghost(label: String, cx: &mut App) -> impl IntoElement {
         .py_1()
         .rounded_sm()
         .border_1()
-        .border_color(c.accent)
+        .border_color(c.primary)
         .bg(c.bg)
         .text_sm()
         .text_color(c.fg)
@@ -354,7 +354,7 @@ impl MainWindow {
             c.fg.opacity(0.12)
         };
         let current_border = if current && active {
-            c.blue
+            c.primary
         } else {
             c.bg.opacity(0.)
         };
@@ -395,15 +395,15 @@ impl MainWindow {
         if !data.in_archive_panel && (data.is_dir || data.is_archive) {
             row = row
                 .drag_over::<DragFiles>(|style, _files, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).accent.opacity(0.35))
+                    style.bg(Colors::new(cx.theme()).drop_target())
                 })
                 .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).accent.opacity(0.35))
+                    style.bg(Colors::new(cx.theme()).drop_target())
                 });
         }
         if !data.in_archive_panel && data.is_dir {
             row = row.drag_over::<DragArchive>(|style, _archive, _window, cx| {
-                style.bg(Colors::new(cx.theme()).accent.opacity(0.35))
+                style.bg(Colors::new(cx.theme()).drop_target())
             });
         }
 
@@ -779,13 +779,13 @@ impl MainWindow {
         .bg(c.bg)
         .track_scroll(&panel.list_scroll)
         .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-            style.bg(Colors::new(cx.theme()).accent.opacity(0.10))
+            style.bg(Colors::new(cx.theme()).drop_zone())
         })
         .drag_over::<DragFiles>(|style, _files, _window, cx| {
-            style.bg(Colors::new(cx.theme()).accent.opacity(0.10))
+            style.bg(Colors::new(cx.theme()).drop_zone())
         })
         .drag_over::<DragArchive>(|style, _archive, _window, cx| {
-            style.bg(Colors::new(cx.theme()).accent.opacity(0.10))
+            style.bg(Colors::new(cx.theme()).drop_zone())
         });
 
         self.list_container(panel_index, cx, list)
@@ -923,13 +923,13 @@ impl MainWindow {
         .bg(c.bg)
         .track_scroll(&panel.list_scroll)
         .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-            style.bg(Colors::new(cx.theme()).accent.opacity(0.10))
+            style.bg(Colors::new(cx.theme()).drop_zone())
         })
         .drag_over::<DragFiles>(|style, _files, _window, cx| {
-            style.bg(Colors::new(cx.theme()).accent.opacity(0.10))
+            style.bg(Colors::new(cx.theme()).drop_zone())
         })
         .drag_over::<DragArchive>(|style, _archive, _window, cx| {
-            style.bg(Colors::new(cx.theme()).accent.opacity(0.10))
+            style.bg(Colors::new(cx.theme()).drop_zone())
         });
 
         self.list_container(panel_index, cx, list)
@@ -1081,13 +1081,13 @@ impl MainWindow {
         .bg(c.bg)
         .track_scroll(&panel.list_scroll)
         .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-            style.bg(Colors::new(cx.theme()).accent.opacity(0.10))
+            style.bg(Colors::new(cx.theme()).drop_zone())
         })
         .drag_over::<DragFiles>(|style, _files, _window, cx| {
-            style.bg(Colors::new(cx.theme()).accent.opacity(0.10))
+            style.bg(Colors::new(cx.theme()).drop_zone())
         })
         .drag_over::<DragArchive>(|style, _archive, _window, cx| {
-            style.bg(Colors::new(cx.theme()).accent.opacity(0.10))
+            style.bg(Colors::new(cx.theme()).drop_zone())
         });
 
         self.list_container(panel_index, cx, list)
@@ -1111,14 +1111,12 @@ impl MainWindow {
         let renaming = self.rename.is_some();
         let container = div()
             .id(("list-container", panel_index))
-            .drag_over::<DragFiles>(|style, _, _, cx| {
-                style.bg(Colors::new(cx.theme()).blue.opacity(0.1))
-            })
+            .drag_over::<DragFiles>(|style, _, _, cx| style.bg(Colors::new(cx.theme()).drop_zone()))
             .drag_over::<DragArchive>(|style, _, _, cx| {
-                style.bg(Colors::new(cx.theme()).blue.opacity(0.1))
+                style.bg(Colors::new(cx.theme()).drop_zone())
             })
             .drag_over::<ExternalPaths>(|style, _, _, cx| {
-                style.bg(Colors::new(cx.theme()).blue.opacity(0.1))
+                style.bg(Colors::new(cx.theme()).drop_zone())
             })
             .flex()
             .flex_row()
@@ -1355,7 +1353,7 @@ impl MainWindow {
             c.fg.opacity(0.12)
         };
         let current_border = if current && active {
-            c.blue
+            c.primary
         } else {
             c.bg.opacity(0.)
         };
@@ -1390,15 +1388,15 @@ impl MainWindow {
         if !data.in_archive_panel && (data.is_dir || data.is_archive) {
             row = row
                 .drag_over::<DragFiles>(|style, _files, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).accent.opacity(0.35))
+                    style.bg(Colors::new(cx.theme()).drop_target())
                 })
                 .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).accent.opacity(0.35))
+                    style.bg(Colors::new(cx.theme()).drop_target())
                 });
         }
         if !data.in_archive_panel && data.is_dir {
             row = row.drag_over::<DragArchive>(|style, _archive, _window, cx| {
-                style.bg(Colors::new(cx.theme()).accent.opacity(0.35))
+                style.bg(Colors::new(cx.theme()).drop_target())
             });
         }
 
@@ -1516,7 +1514,7 @@ impl MainWindow {
             c.fg.opacity(0.12)
         };
         let current_border = if current && active {
-            c.blue
+            c.primary
         } else {
             c.bg.opacity(0.)
         };
@@ -1556,15 +1554,15 @@ impl MainWindow {
         if !data.in_archive_panel && (data.is_dir || data.is_archive) {
             tile = tile
                 .drag_over::<DragFiles>(|style, _files, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).accent.opacity(0.35))
+                    style.bg(Colors::new(cx.theme()).drop_target())
                 })
                 .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).accent.opacity(0.35))
+                    style.bg(Colors::new(cx.theme()).drop_target())
                 });
         }
         if !data.in_archive_panel && data.is_dir {
             tile = tile.drag_over::<DragArchive>(|style, _archive, _window, cx| {
-                style.bg(Colors::new(cx.theme()).accent.opacity(0.35))
+                style.bg(Colors::new(cx.theme()).drop_target())
             });
         }
 

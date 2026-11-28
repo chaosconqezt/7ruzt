@@ -8,10 +8,11 @@ license.workspace = true
 
 [dependencies]
 # Один крейт — весь стек: ре-экспортирует gpui, gpui-base, gpui-component и ассеты.
-gpui-kit = "=0.10.0"
+gpui-kit.workspace = true
+# Общая палитра и типографика семейства — та же, что у Copirust и Total
+# Navigator. Своих цветов и гарнитур в приложении нет.
+gpui-kit-theme.workspace = true
 archiver-core = { path = "../core" }
-# Темы лежат в app/themes.json — человекочитаемом файле рядом с исходниками.
-serde_json = "1"
 # Расширение → MIME для Linux-иконок: имя значка в теме freedesktop совпадает
 # с MIME (`application/pdf` → `application-pdf`). Чистый Rust, без GTK.
 mime_guess = "2"

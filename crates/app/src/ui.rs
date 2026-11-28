@@ -129,8 +129,8 @@ impl Render for MainWindow {
                         .w(px(w))
                         .h(px(h))
                         .border_1()
-                        .border_color(c.accent)
-                        .bg(c.accent.opacity(0.15))
+                        .border_color(c.primary)
+                        .bg(c.primary.opacity(0.15))
                         .into_any_element(),
                 );
             }
@@ -195,11 +195,11 @@ pub(crate) enum ToolColor {
 impl ToolColor {
     pub(crate) fn pick(self, c: &Colors) -> Hsla {
         match self {
-            Self::Green => c.green,
-            Self::Blue => c.blue,
-            Self::Cyan => c.cyan,
-            Self::Red => c.red,
-            Self::Yellow => c.yellow,
+            Self::Green => c.success,
+            Self::Blue => c.primary,
+            Self::Cyan => c.info,
+            Self::Red => c.danger,
+            Self::Yellow => c.warning,
         }
     }
 }
@@ -281,7 +281,7 @@ impl MainWindow {
                     self.tool_enabled(action)
                 };
             let (letter, color, label, hint) = if cancel_slot {
-                ("X", c.red, "Отмена", "")
+                ("X", c.danger, "Отмена", "")
             } else {
                 (
                     button.letter,
@@ -297,6 +297,7 @@ impl MainWindow {
             };
             let item = Button::new(("tool", index))
                 .ghost()
+                .control_size()
                 .disabled(!enabled)
                 .accessibility_label(label)
                 .tooltip(tooltip)
@@ -519,7 +520,7 @@ impl MainWindow {
             .border_b_1()
             .border_color(c.border)
             .bg(if active && self.two_panel {
-                c.blue.opacity(0.08)
+                c.primary.opacity(0.08)
             } else {
                 c.bg
             })
@@ -530,7 +531,7 @@ impl MainWindow {
                     .px_2()
                     .py_0p5()
                     .child(div().w(px(3.)).h_5().flex_none().bg(if active {
-                        c.blue
+                        c.primary
                     } else {
                         c.border
                     }))
@@ -577,7 +578,7 @@ impl MainWindow {
                             // поле адреса и стрелка заполняют её целиком.
                             .h_6()
                             .border_1()
-                            .border_color(if active { c.blue } else { c.border })
+                            .border_color(if active { c.primary } else { c.border })
                             .rounded_sm()
                             .overflow_hidden()
                             // Пока адрес правится, стрелки и Tab принадлежат подсказкам.
@@ -637,6 +638,7 @@ impl MainWindow {
         };
         let actionable = !self.modal_open() && (self.job.is_some() || self.notice.is_some());
         StatusBar::new()
+            .text_body()
             .h(px(theme::status_h()))
             .text_sm()
             .border_color(c.border)
@@ -717,7 +719,7 @@ fn address_dropdown_view(
             .child(
                 Icon::new(IconName::Folder)
                     .size(px(theme::ICON_DETAILS))
-                    .text_color(c.yellow),
+                    .text_color(c.warning),
             )
             .child(
                 div()
@@ -772,7 +774,7 @@ pub(crate) fn menu_row(label: SharedString, shortcut: &'static str, c: Colors) -
         )
         .child(
             div()
-                .text_xs()
+                .text_sm()
                 .text_color(c.muted)
                 .line_height(relative(1.0))
                 .child(shortcut),
@@ -1077,9 +1079,9 @@ pub(crate) fn entry_icon(
         return image.w(px(size)).h(px(size)).flex_none().into_any_element();
     }
     let (svg, color) = if is_dir {
-        (FOLDER_SVG, c.yellow)
+        (FOLDER_SVG, c.warning)
     } else if is_archive {
-        (ARCHIVE_SVG, c.yellow)
+        (ARCHIVE_SVG, c.warning)
     } else {
         (FILE_SVG, c.muted)
     };
@@ -1502,25 +1504,17 @@ const TOOLBAR_SUBMENU: [MenuEntry; 5] = [
 
 /// «Вид → Тема». Системная стоит первой и по умолчанию: она повторяет
 /// оформление ОС и на всех платформах обновляется при его смене.
-const THEME_SUBMENU: [MenuEntry; 10] = [
+const THEME_SUBMENU: [MenuEntry; 3] = [
     item("Системная", "", MenuAction::Theme(ThemePreference::System)),
     item("Светлая", "", MenuAction::Theme(ThemePreference::Light)),
-    item("Тёмная", "", MenuAction::Theme(ThemePreference::Carbon)),
-    item("Блэкаут", "", MenuAction::Theme(ThemePreference::Blackout)),
-    item("Графит", "", MenuAction::Theme(ThemePreference::Graphite)),
-    item("Серебро", "", MenuAction::Theme(ThemePreference::Silver)),
-    item("Barbie", "", MenuAction::Theme(ThemePreference::Barbie)),
-    item(
-        "My Little Pony",
-        "",
-        MenuAction::Theme(ThemePreference::Pony),
-    ),
-    item("Гжель", "", MenuAction::Theme(ThemePreference::Gzhel)),
-    item("Гуро", "", MenuAction::Theme(ThemePreference::Guro)),
+    item("Тёмная", "", MenuAction::Theme(ThemePreference::Dark)),
 ];
 
-/// «Вид → Шрифт»: один кегль на всё окно, средний — по умолчанию.
-const FONT_SUBMENU: [MenuEntry; 3] = [
+/// «Вид → Шрифт»: один кегль на всё окно. «Системный» стоит первым и по
+/// умолчанию — его задаёт ОС через общий `gpui-kit-theme`; малый/средний/
+/// большой остаются явным ручным переопределением.
+const FONT_SUBMENU: [MenuEntry; 4] = [
+    item("Системный", "", MenuAction::Font(FontScale::System)),
     item("Малый", "", MenuAction::Font(FontScale::Small)),
     item("Средний", "", MenuAction::Font(FontScale::Medium)),
     item("Большой", "", MenuAction::Font(FontScale::Large)),
@@ -1860,8 +1854,8 @@ impl MainWindow {
             MenuAction::Benchmark => self.open_bench(cx),
             MenuAction::Theme(preference) => {
                 self.theme_pref = preference;
-                // Предупреждение о битом/неполном themes.json важнее подписи:
-                // иначе человек видит «Тема: …», а на экране другая палитра.
+                // Если тему не удалось применить, причина важнее подписи:
+                // иначе человек видит «Тема: …», а на экране старая палитра.
                 self.notice = theme::apply(preference, Some(window), cx)
                     .or_else(|| Some(format!("Тема: {}", preference.label())));
             }
@@ -1898,7 +1892,7 @@ mod tests_menu {
             view: ViewMode::Details,
             two_panel: false,
             theme: ThemePreference::System,
-            font: FontScale::Medium,
+            font: FontScale::System,
             has_selection: false,
             in_archive: false,
             busy: false,
@@ -1911,22 +1905,18 @@ mod tests_menu {
             .iter()
             .find(|entry| entry.label == "Тема")
             .expect("Вид → Тема");
-        assert_eq!(theme.children.len(), 10);
+        assert_eq!(theme.children.len(), 3);
         assert_eq!(
             theme.children[0].action,
             Some(MenuAction::Theme(ThemePreference::System))
         );
         assert_eq!(
+            theme.children[1].action,
+            Some(MenuAction::Theme(ThemePreference::Light))
+        );
+        assert_eq!(
             theme.children[2].action,
-            Some(MenuAction::Theme(ThemePreference::Carbon))
-        );
-        assert_eq!(
-            theme.children[3].action,
-            Some(MenuAction::Theme(ThemePreference::Blackout))
-        );
-        assert_eq!(
-            theme.children[9].action,
-            Some(MenuAction::Theme(ThemePreference::Guro))
+            Some(MenuAction::Theme(ThemePreference::Dark))
         );
     }
 
@@ -1936,13 +1926,17 @@ mod tests_menu {
             .iter()
             .find(|entry| entry.label == "Шрифт")
             .expect("Вид → Шрифт");
-        assert_eq!(font.children.len(), 3);
+        assert_eq!(font.children.len(), 4);
+        assert_eq!(
+            font.children[0].action,
+            Some(MenuAction::Font(FontScale::System))
+        );
         assert_eq!(
             font.children[1].action,
-            Some(MenuAction::Font(FontScale::Medium))
+            Some(MenuAction::Font(FontScale::Small))
         );
         assert!(menu_action_checked(
-            MenuAction::Font(FontScale::Medium),
+            MenuAction::Font(FontScale::System),
             state()
         ));
         assert!(!menu_action_checked(
@@ -1959,7 +1953,7 @@ mod tests_menu {
             state
         ));
         assert!(!menu_action_checked(
-            MenuAction::Theme(ThemePreference::Blackout),
+            MenuAction::Theme(ThemePreference::Dark),
             state
         ));
     }

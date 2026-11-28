@@ -399,7 +399,7 @@ pub(crate) struct Launch {
     pub(crate) auto_bench: bool,
     /// Тема на старте (`--theme=dark`); по умолчанию — системная.
     pub(crate) theme: ThemePreference,
-    /// Масштаб текста на старте (`--font=large`); по умолчанию — средний.
+    /// Масштаб текста на старте (`--font=large`); по умолчанию — системный.
     pub(crate) font: FontScale,
     /// Показать вторую панель (F9) сразу при запуске.
     pub(crate) two_panel: bool,
@@ -425,7 +425,7 @@ impl Launch {
         let mut auto_hash = false;
         let mut auto_bench = false;
         let mut theme = ThemePreference::System;
-        let mut font = FontScale::Medium;
+        let mut font = FontScale::System;
         let mut two_panel = false;
         let mut right = None;
         let mut dump_state = None;
@@ -464,23 +464,16 @@ impl Launch {
                     } else if let Some(value) = arg.strip_prefix("--theme=") {
                         theme = match value.trim().to_lowercase().as_str() {
                             "light" => ThemePreference::Light,
-                            "dark" | "black" => ThemePreference::Carbon,
-                            "blackout" | "black-out" => ThemePreference::Blackout,
-                            "gray" | "grey" | "graphite" => ThemePreference::Graphite,
-                            "silver" => ThemePreference::Silver,
-                            "barbie" => ThemePreference::Barbie,
-                            "pony" | "mlp" => ThemePreference::Pony,
-                            "carbon" => ThemePreference::Carbon,
-                            "gzhel" => ThemePreference::Gzhel,
-                            "guro" => ThemePreference::Guro,
+                            "dark" | "black" | "carbon" => ThemePreference::Dark,
                             _ => ThemePreference::System,
                         };
                     } else if let Some(value) = arg.strip_prefix("--font=") {
                         font = match value.trim().to_lowercase().as_str() {
+                            "system" | "sys" | "системный" => FontScale::System,
                             "small" | "s" | "малый" => FontScale::Small,
                             "medium" | "m" | "средний" => FontScale::Medium,
                             "large" | "l" | "большой" => FontScale::Large,
-                            _ => FontScale::Medium,
+                            _ => FontScale::System,
                         };
                     } else if let Some(value) = arg.strip_prefix("--address=") {
                         address = Some(value.to_string());
@@ -662,15 +655,16 @@ mod tests_launch {
     #[test]
     fn theme_flag_parses_and_defaults_to_system() {
         let dark = Launch::parse(args(&["--theme=dark"]), true);
-        assert_eq!(dark.theme.as_str(), "carbon");
+        assert_eq!(dark.theme.as_str(), "dark");
+        let carbon = Launch::parse(args(&["--theme=carbon"]), true);
+        assert_eq!(carbon.theme.as_str(), "dark");
         let light = Launch::parse(args(&["--theme=LIGHT"]), true);
         assert_eq!(light.theme.as_str(), "light");
-        let pony = Launch::parse(args(&["--theme=pony"]), true);
-        assert_eq!(pony.theme.as_str(), "pony");
-        let guro = Launch::parse(args(&["--theme=guro"]), true);
-        assert_eq!(guro.theme.as_str(), "guro");
+        // Брендовые палитры удалены: прежние значения не включают тему.
         let blackout = Launch::parse(args(&["--theme=blackout"]), true);
-        assert_eq!(blackout.theme.as_str(), "blackout");
+        assert_eq!(blackout.theme.as_str(), "system");
+        let pony = Launch::parse(args(&["--theme=pony"]), true);
+        assert_eq!(pony.theme.as_str(), "system");
         let unknown = Launch::parse(args(&["--theme=xp"]), true);
         assert_eq!(unknown.theme.as_str(), "system");
         let default = Launch::parse(args(&[]), true);
@@ -678,7 +672,9 @@ mod tests_launch {
     }
 
     #[test]
-    fn font_flag_parses_and_defaults_to_medium() {
+    fn font_flag_parses_and_defaults_to_system() {
+        let system = Launch::parse(args(&["--font=system"]), true);
+        assert_eq!(system.font.as_str(), "system");
         let small = Launch::parse(args(&["--font=small"]), true);
         assert_eq!(small.font.as_str(), "small");
         let medium = Launch::parse(args(&["--font=medium"]), true);
@@ -686,9 +682,9 @@ mod tests_launch {
         let large = Launch::parse(args(&["--font=LARGE"]), true);
         assert_eq!(large.font.as_str(), "large");
         let unknown = Launch::parse(args(&["--font=huge"]), true);
-        assert_eq!(unknown.font.as_str(), "medium");
+        assert_eq!(unknown.font.as_str(), "system");
         let default = Launch::parse(args(&[]), true);
-        assert_eq!(default.font.as_str(), "medium");
+        assert_eq!(default.font.as_str(), "system");
     }
 
     #[test]

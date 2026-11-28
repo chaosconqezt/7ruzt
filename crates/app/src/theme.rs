@@ -1,17 +1,20 @@
-//! Тема окна в одном месте: кегль, гарнитура, цвета и метрики.
+//! Тема окна в одном месте: кегль, цвета и метрики.
 //!
-//! Цвета не хардкодим, а берём из темы gpui-kit через [`Theme`] — тогда правка
-//! темы кита меняет и наше окно. Здесь же собраны размеры: список, шапка,
+//! Палитра, типографика, радиусы, focus и shadow принадлежат общему крейту
+//! `gpui-kit-theme` — тому же, что используют Copirust и Total Navigator.
+//! Здесь остаются только layout-метрики 7-Zip FM: строка списка, шапка,
 //! статус-бар, колонки.
 //!
 //! **Один кегль на всё окно.** [`font_size`] — единственное число, от которого
 //! масштабируется интерфейс: от него считается `rem` (база сетки кита) и все
-//! метрики ниже. Исключение по договорённости — иконки: буквы в плашках и
-//! логотип в «О программе» живут в своём масштабе.
+//! метрики ниже. По умолчанию [`FontScale::System`] повторяет кегль ОС из
+//! `gpui-kit-theme`; «Малый/Средний/Большой» — явное ручное переопределение.
+//! Исключение по договорённости — иконки: буквы в плашках и логотип в
+//! «О программе» живут в своём масштабе.
 //!
-//! Гарнитуру не выбираем: кит держит системную (`Theme::font_family`,
-//! `.SystemUIFont`) и сам подставляет установленную замену, если системная
-//! недоступна. Свой шрифт сюда не прибиваем — на другой ОС его просто нет.
+//! Гарнитуру не выбираем: общий крейт читает системный UI-шрифт платформы
+//! (Windows/macOS/Linux) и ставит его в тему кита. Свой шрифт сюда не
+//! прибиваем — на другой ОС его просто нет.
 //!
 //! Менять кегль надо через [`FontScale`] и [`apply`]: `Root` из gpui-component
 //! на каждой отрисовке делает `window.set_rem_size(theme.font_size)`, поэтому
@@ -19,40 +22,54 @@
 
 use crate::prelude::*;
 use crate::window::ViewMode;
-use gpui_kit::component::{Size, Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet};
+use gpui_kit::component::Theme;
 use gpui_kit::*;
+use gpui_kit_theme::{Overrides, ROW_HEIGHT, ThemePreference as FamilyThemePreference};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum FontScale {
-    Small,
+    /// Системный кегль: его задаёт `gpui-kit-theme` из настроек ОС.
     #[default]
+    System,
+    Small,
     Medium,
     Large,
 }
 
+/// База ручных ступеней: 12 px (9 pt) при 100 %.
+const MANUAL_BODY_PX: f32 = 12.0;
+/// Шаг ручных ступеней: 1 pt.
+const MANUAL_STEP_PX: f32 = 4.0 / 3.0;
+
+/// Системный кегль в логических пикселях. Обновляется в [`apply`] из
+/// `gpui-kit-theme`, чтобы метрики окна считались от того же числа.
+static SYSTEM_FONT_PX: AtomicU32 = AtomicU32::new(MANUAL_BODY_PX.to_bits());
+
 impl FontScale {
     /// Кегль текста в логических пикселях.
-    pub(crate) const fn font_px(self) -> f32 {
+    pub(crate) fn font_px(self) -> f32 {
         match self {
-            Self::Small => 12.0 - 4.0 / 3.0,
-            Self::Medium => 12.0,
-            Self::Large => 12.0 + 4.0 / 3.0,
+            Self::System => f32::from_bits(SYSTEM_FONT_PX.load(Ordering::Relaxed)),
+            Self::Small => MANUAL_BODY_PX - MANUAL_STEP_PX,
+            Self::Medium => MANUAL_BODY_PX,
+            Self::Large => MANUAL_BODY_PX + MANUAL_STEP_PX,
         }
     }
 
     /// База сетки кита (`rem`) для масштаба.
-    pub(crate) const fn rem(self) -> f32 {
-        self.font_px() / 0.875
+    pub(crate) fn rem(self) -> f32 {
+        self.font_px() / gpui_kit_theme::TEXT_REMS
     }
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
+            Self::System => "Системный",
             Self::Small => "Малый",
             Self::Medium => "Средний",
             Self::Large => "Большой",
@@ -62,6 +79,7 @@ impl FontScale {
     /// Значение для `--dump-state` и тестов.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
+            Self::System => "system",
             Self::Small => "small",
             Self::Medium => "medium",
             Self::Large => "large",
@@ -70,9 +88,10 @@ impl FontScale {
 
     const fn from_u8(value: u8) -> Self {
         match value {
-            0 => Self::Small,
-            2 => Self::Large,
-            _ => Self::Medium,
+            1 => Self::Small,
+            2 => Self::Medium,
+            3 => Self::Large,
+            _ => Self::System,
         }
     }
 }
@@ -80,7 +99,7 @@ impl FontScale {
 /// Выбранный масштаб текста. Он один на процесс: окно у приложения одно, а
 /// метрики (высота строки, плитки) нужны и там, где `Context` нет — например,
 /// в попадании мышью по списку.
-static FONT_SCALE: AtomicU8 = AtomicU8::new(FontScale::Medium as u8);
+static FONT_SCALE: AtomicU8 = AtomicU8::new(FontScale::System as u8);
 
 pub(crate) fn font_scale() -> FontScale {
     FontScale::from_u8(FONT_SCALE.load(Ordering::Relaxed))
@@ -88,6 +107,10 @@ pub(crate) fn font_scale() -> FontScale {
 
 pub(crate) fn set_font_scale(scale: FontScale) {
     FONT_SCALE.store(scale as u8, Ordering::Relaxed);
+}
+
+fn set_system_font_px(font_px: f32) {
+    SYSTEM_FONT_PX.store(font_px.to_bits(), Ordering::Relaxed);
 }
 
 /// База сетки кита: от неё считаются `px_*`, `gap_*` и `text_*`.
@@ -100,13 +123,16 @@ pub(crate) fn font_size() -> f32 {
     font_scale().font_px()
 }
 
-/// Единый размерный класс всех элементов управления.
+/// Единый размерный класс всех элементов управления из общего крейта.
 ///
 /// Кнопки, поля ввода, выпадающие списки, галочки и радио берут размер отсюда:
 /// у всех одна высота (Small = `h_6`) и один кегль (`text_sm`). Не задавай
 /// размер виджета на месте — иначе соседние поля в одном диалоге разъезжаются
 /// по высоте, а «мелкое» поле ещё и печатает другим кеглем.
-pub const CONTROL_SIZE: Size = Size::Small;
+///
+/// `TextToken` реэкспортируется вместе с ним: `.text_body()` — единственный
+/// способ поправить шаг текста там, где компонент кита выбрал свой.
+pub use gpui_kit_theme::{CONTROL_SIZE, TextToken};
 
 /// Округление до целого пикселя: метрики ниже считаются от [`rem`], но высоты
 /// строк и шапки должны быть целыми, иначе текст садится между пикселями.
@@ -114,10 +140,12 @@ fn snap(value: f32) -> f32 {
     (value + 0.5).floor()
 }
 
-/// Высота строки списка: в Windows 11 Explorer компактный вид строки
-/// имеет шаг ровно 21 px (16 px значок + отступы).
+/// Высота строки списка: общий компактный ритм семейства (`ROW_HEIGHT`,
+/// 1.75 rem ≈ 24 px при базовом кегле). Как и в Copirust, это одна высота
+/// для всех таблиц и списков; не подменяй её коэффициентом на месте, иначе
+/// виртуализация и попадание мышью снова разъедутся.
 pub(crate) fn row_h() -> f32 {
-    snap(rem() * 1.53125)
+    snap(f32::from(ROW_HEIGHT.to_pixels(px(rem()))))
 }
 
 /// Вертикальный отступ меню.
@@ -186,23 +214,28 @@ pub const COL_FILES: f32 = 70.;
 pub const DIALOG_LABEL_W: f32 = 150.;
 
 /// Палитра окна: имена по смыслу, значения — из темы кита.
+///
+/// Это единственная точка перевода ролей `gpui-kit-theme` в цвета окна.
+/// `accent` семейной палитры — едва заметная поверхность, поэтому брендовым
+/// акцентом (рамка фокуса, активная панель, перетаскивание) служит `primary`.
 #[derive(Debug, Clone, Copy)]
 pub struct Colors {
     pub bg: Hsla,
     pub fg: Hsla,
     pub border: Hsla,
-    pub accent: Hsla,
+    /// Брендовый акцент: фокус, активная панель, цель перетаскивания.
+    pub primary: Hsla,
     pub muted: Hsla,
-    pub green: Hsla,
-    pub blue: Hsla,
-    pub cyan: Hsla,
-    pub red: Hsla,
-    pub yellow: Hsla,
-    pub white: Hsla,
-    pub black: Hsla,
+    pub success: Hsla,
+    pub info: Hsla,
+    pub danger: Hsla,
+    pub warning: Hsla,
     /// Фон шапки таблицы — семантический токен темы (`list.head`): он и задуман
     /// для списков и виден в обеих темах.
     pub list_head: Hsla,
+    list_hover: Hsla,
+    list_active: Hsla,
+    overlay: Hsla,
 }
 
 impl Colors {
@@ -211,16 +244,16 @@ impl Colors {
             bg: theme.background,
             fg: theme.foreground,
             border: theme.border,
-            accent: theme.accent,
+            primary: theme.primary,
             muted: theme.muted_foreground,
-            green: theme.green,
-            blue: theme.blue,
-            cyan: theme.cyan,
-            red: theme.red,
-            yellow: theme.yellow,
-            white: hsla(0., 0., 1., 1.),
-            black: hsla(0., 0., 0., 1.),
+            success: theme.success,
+            info: theme.info,
+            danger: theme.danger,
+            warning: theme.warning,
             list_head: theme.list_head,
+            list_hover: theme.list_hover,
+            list_active: theme.list_active,
+            overlay: theme.overlay,
         }
     }
 
@@ -229,54 +262,51 @@ impl Colors {
         self.list_head
     }
 
-    /// Подсветка строки под курсором в стиле Windows 11 Fluent: деликатная
-    /// полупрозрачность (6%), не перекрывающая текст и значки.
+    /// Подсветка строки под курсором — токен `list.hover` семейной палитры.
     pub fn hover(&self) -> Hsla {
-        self.fg.opacity(0.06)
+        self.list_hover
     }
 
-    /// Фон выделенной строки: мягкий синий оттенок (12%), текст остаётся
-    /// контрастным, а строка читается как выбранная плашка в стиле Windows 11.
+    /// Фон выделенной строки — токен `list.active` семейной палитры.
     pub fn selected(&self) -> Hsla {
-        self.blue.opacity(0.12)
+        self.list_active
     }
 
     /// Затемнение под модальным диалогом.
     pub fn overlay(&self) -> Hsla {
-        self.black.opacity(0.25)
+        self.overlay
     }
 
     /// Ошибка в области списка.
     pub fn error(&self) -> Hsla {
-        self.red
+        self.danger
+    }
+
+    /// Строка-цель перетаскивания: заметнее выделения, но на том же акценте.
+    pub fn drop_target(&self) -> Hsla {
+        self.primary.opacity(0.35)
+    }
+
+    /// Панель, готовая принять файлы: общий фон цели перетаскивания.
+    pub fn drop_zone(&self) -> Hsla {
+        self.primary.opacity(0.10)
     }
 }
 
 /// Какая тема выбрана в «Вид → Тема».
 ///
-/// `System` — не отдельная палитра, а режим слежения: при старте и при смене
-/// системного оформления берём штатную светлую или «Тёмную» (Carbon).
-/// Поэтому значение хранится у окна, а палитра приходит из кита или JSON.
+/// Палитра одна — семейная из `gpui-kit-theme`. `System` не отдельный набор
+/// цветов, а режим слежения: при старте и при смене системного оформления
+/// `gpui_kit_theme::apply` выбирает светлую или тёмную половину и, если режим
+/// совпал с ОС, берёт поверхности и акцент из системных настроек.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ThemePreference {
-    /// Как в системе (по умолчанию): светлая днём, «Тёмная» ночью.
+    /// Как в системе (по умолчанию): светлая днём, тёмная ночью.
     #[default]
     System,
     Light,
-    /// Совсем чёрная палитра.
-    Blackout,
-    /// Тёмная серая.
-    Graphite,
-    /// Светлая серая.
-    Silver,
-    Barbie,
-    Pony,
-    /// Почти чёрная с янтарным акцентом — она же «Тёмная» и системная ночь.
-    Carbon,
-    /// Бело-кобальтовая.
-    Gzhel,
-    /// Тёмный неон: магента и циан.
-    Guro,
+    /// «Тёмная»: явно выбранная тёмная половина семейной темы.
+    Dark,
 }
 
 impl ThemePreference {
@@ -284,14 +314,7 @@ impl ThemePreference {
         match self {
             Self::System => "Системная",
             Self::Light => "Светлая",
-            Self::Carbon => "Тёмная",
-            Self::Blackout => "Блэкаут",
-            Self::Graphite => "Графит",
-            Self::Silver => "Серебро",
-            Self::Barbie => "Barbie",
-            Self::Pony => "My Little Pony",
-            Self::Gzhel => "Гжель",
-            Self::Guro => "Гуро",
+            Self::Dark => "Тёмная",
         }
     }
 
@@ -300,14 +323,16 @@ impl ThemePreference {
         match self {
             Self::System => "system",
             Self::Light => "light",
-            Self::Blackout => "blackout",
-            Self::Graphite => "graphite",
-            Self::Silver => "silver",
-            Self::Barbie => "barbie",
-            Self::Pony => "pony",
-            Self::Carbon => "carbon",
-            Self::Gzhel => "gzhel",
-            Self::Guro => "guro",
+            Self::Dark => "dark",
+        }
+    }
+
+    /// Режим для общего крейта темы.
+    fn family(self) -> FamilyThemePreference {
+        match self {
+            Self::System => FamilyThemePreference::System,
+            Self::Light => FamilyThemePreference::Light,
+            Self::Dark => FamilyThemePreference::Dark,
         }
     }
 }
@@ -320,17 +345,18 @@ impl ThemePreference {
 /// `font_size` темы, и наш собственный `set_rem_size` затирается: сборка
 /// проходит, а шрифт не меняется. Поэтому кегль живёт в теме.
 ///
-/// Кегль ставим **после** смены режима: `Theme::change` загружает конфиг темы,
-/// а он вправе нести свои размеры шрифта. Иначе переключение тёмной темы молча
-/// вернуло бы системный кегль.
+/// Кегль ставим **после** общего `apply`: [`FontScale::System`] берёт системный
+/// размер шрифта, ручные ступени — своё фиксированное значение. Иначе
+/// переключение темы молча вернуло бы системный кегль.
 pub fn init(preference: ThemePreference, scale: FontScale, cx: &mut App) {
     set_font_scale(scale);
     apply(preference, None, cx);
 }
 
-/// Переключает палитру и заново применяет наш кегль. Возвращает предупреждение,
-/// если внешний `themes.json` битый и применена встроенная копия: ошибку должно
-/// быть видно, а галочка темы не должна врать.
+/// Переключает палитру и заново применяет наш кегль.
+///
+/// Возвращает предупреждение, если встроенную тему семейства не удалось
+/// разрешить: ошибку должно быть видно, а галочка темы не должна врать.
 ///
 /// `System` спрашивает оформление у платформы (`window.appearance()`, а без
 /// окна — `cx.window_appearance()`): это работает и на Windows, и на macOS, и
@@ -340,153 +366,43 @@ pub(crate) fn apply(
     window: Option<&mut Window>,
     cx: &mut App,
 ) -> Option<String> {
-    let mut warning = None;
-    match preference {
-        ThemePreference::System => {
-            // «Системная» — штатная светлая днём и наша «Тёмная» (Carbon)
-            // ночью; чужие светлые/тёмные палитры в реестре кита не оставляем.
-            warning = register_system_themes(cx);
-            Theme::sync_system_appearance(window, cx);
+    let documents = match gpui_kit_theme::embedded_documents() {
+        Ok(documents) => documents,
+        Err(error) => {
+            return Some(format!(
+                "Встроенная тема семейства повреждена ({error}); тема не применена"
+            ));
         }
-        ThemePreference::Light => {
-            // Своя светлая палитра могла остаться в реестре кита: возвращаем
-            // штатную, иначе «Светлая» показала бы, например, «Серебро».
-            let stock = ThemeRegistry::global(cx).default_light_theme().clone();
-            Theme::update(cx, |theme| theme.light_theme = stock);
-            Theme::change(ThemeMode::Light, window, cx);
-        }
-        // Свои палитры лежат в `themes.json` (рядом с exe или в исходниках),
-        // а не в коде: цвет можно поправить, не пересобирая приложение.
-        ThemePreference::Blackout
-        | ThemePreference::Graphite
-        | ThemePreference::Silver
-        | ThemePreference::Barbie
-        | ThemePreference::Pony
-        | ThemePreference::Carbon
-        | ThemePreference::Gzhel
-        | ThemePreference::Guro => {
-            apply_custom(preference, &mut warning, cx);
-        }
-    }
-    Theme::update(cx, |theme| {
-        theme.font_size = px(rem());
-        #[cfg(target_os = "windows")]
-        {
-            theme.font_family = "Segoe UI Variable Text".into();
-        }
-    });
-    warning
-}
-
-/// Читает набор тем: сначала файл рядом с exe/в каталоге, при ошибке —
-/// встроенная копия. Второй элемент — предупреждение о битом внешнем файле.
-fn load_theme_set() -> (ThemeSet, Option<String>) {
-    let (text, external) = theme_json();
-    match serde_json::from_str::<ThemeSet>(&text) {
-        Ok(set) => (set, None),
-        Err(err) => {
-            let warning = external
-                .then(|| format!("themes.json повреждён ({err}); применена встроенная тема"));
-            let set = serde_json::from_str(include_str!("../themes.json"))
-                .expect("встроенный themes.json корректен");
-            (set, warning)
-        }
-    }
-}
-
-/// Регистрирует штатную светлую и «Тёмную» (Carbon) как пару для `System`.
-///
-/// Цвета не применяем: это сделает `Theme::sync_system_appearance`, выбрав
-/// светлую или тёмную половину по оформлению ОС.
-fn register_system_themes(cx: &mut App) -> Option<String> {
-    let (carbon, warning) = load_theme(ThemePreference::Carbon);
-    let (stock_light, stock_dark) = {
-        let registry = ThemeRegistry::global(cx);
-        (
-            registry.default_light_theme().clone(),
-            registry.default_dark_theme().clone(),
-        )
     };
-    let carbon = carbon.unwrap_or(stock_dark);
-    Theme::update(cx, |theme| {
-        theme.light_theme = stock_light;
-        theme.dark_theme = carbon;
-    });
+    let warning = gpui_kit_theme::apply(
+        preference.family(),
+        &documents,
+        &Overrides::default(),
+        window.as_deref(),
+        cx,
+    )
+    .err()
+    .map(|error| format!("Не удалось применить тему: {error}"));
+    // Общий крейт уже посчитал системный rem. Запоминаем его, чтобы
+    // [`FontScale::System`] и метрики окна жили на том же числе.
+    let system_rem = gpui_kit_theme::system::look().rem_size;
+    set_system_font_px(system_rem * gpui_kit_theme::TEXT_REMS);
+    Theme::update(cx, |theme| theme.font_size = px(rem()));
     warning
-}
-
-/// Ищет тему в внешнем наборе, а если её там нет — во встроенном.
-///
-/// Внешний `themes.json` может быть старее приложения и не знать новых
-/// палитр; тогда берём встроенную копию и предупреждаем.
-fn load_theme(preference: ThemePreference) -> (Option<std::rc::Rc<ThemeConfig>>, Option<String>) {
-    let (set, parse_warning) = load_theme_set();
-    if let Some(config) = find_theme(&set, preference) {
-        return (Some(config), parse_warning);
-    }
-    let embedded = serde_json::from_str::<ThemeSet>(include_str!("../themes.json"))
-        .expect("встроенный themes.json корректен");
-    if let Some(config) = find_theme(&embedded, preference) {
-        let warning = parse_warning.or_else(|| {
-            Some(format!(
-                "В themes.json нет темы «{}»; применена встроенная",
-                preference.label()
-            ))
-        });
-        return (Some(config), warning);
-    }
-    let warning =
-        parse_warning.or_else(|| Some(format!("В themes.json нет темы «{}»", preference.label())));
-    (None, warning)
-}
-
-/// Применяет свою палитру из внешнего файла. Если файл битый или в нём нет
-/// нужной темы — берём встроенную копию, а про внешний файл предупреждаем:
-/// иначе галочка в меню показывала бы тему, которой на экране нет.
-fn apply_custom(preference: ThemePreference, warning: &mut Option<String>, cx: &mut App) {
-    let (config, theme_warning) = load_theme(preference);
-    if let Some(text) = theme_warning {
-        *warning = Some(text);
-    }
-    if let Some(config) = config {
-        Theme::update(cx, |theme| theme.apply_config(&config));
-    }
-}
-
-fn find_theme(set: &ThemeSet, preference: ThemePreference) -> Option<std::rc::Rc<ThemeConfig>> {
-    set.themes
-        .iter()
-        .find(|theme| theme.name == preference.as_str())
-        .cloned()
-        .map(std::rc::Rc::new)
-}
-
-/// Файл рядом с exe главнее встроенного: так цвет правится без пересборки.
-/// Второй элемент — внешний ли файл прочитан (битый внешний тоже возвращаем:
-/// разбор и fallback делает [`apply_custom`], чтобы показать ошибку).
-fn theme_json() -> (String, bool) {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-        && let Ok(text) = std::fs::read_to_string(dir.join("themes.json"))
-    {
-        return (text, true);
-    }
-    if let Ok(text) = std::fs::read_to_string("themes.json") {
-        return (text, true);
-    }
-    (include_str!("../themes.json").to_string(), false)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FontScale, ThemePreference};
-    use gpui_kit::component::{Theme, ThemeMode, ThemeSet};
-    use std::rc::Rc;
+    use super::{Colors, FontScale, ThemePreference, row_h};
+    use gpui_kit::component::Theme;
+    use gpui_kit_theme::ThemePreference as FamilyThemePreference;
 
     #[test]
-    fn system_and_medium_are_the_defaults() {
+    fn system_is_the_default_for_theme_and_font() {
         assert_eq!(ThemePreference::default(), ThemePreference::System);
-        assert_eq!(FontScale::default(), FontScale::Medium);
+        assert_eq!(FontScale::default(), FontScale::System);
+        assert_eq!(FontScale::System.as_str(), "system");
+        assert_eq!(FontScale::System.label(), "Системный");
     }
 
     #[test]
@@ -502,50 +418,43 @@ mod tests {
     #[test]
     fn menu_labels_and_dump_names_are_stable() {
         assert_eq!(ThemePreference::System.label(), "Системная");
-        assert_eq!(ThemePreference::Carbon.label(), "Тёмная");
-        assert_eq!(ThemePreference::Blackout.label(), "Блэкаут");
-        assert_eq!(ThemePreference::Blackout.as_str(), "blackout");
-        assert_eq!(ThemePreference::Graphite.label(), "Графит");
-        assert_eq!(ThemePreference::Silver.label(), "Серебро");
-        assert_eq!(ThemePreference::Guro.as_str(), "guro");
-        assert_eq!(ThemePreference::Pony.as_str(), "pony");
+        assert_eq!(ThemePreference::Light.label(), "Светлая");
+        assert_eq!(ThemePreference::Dark.label(), "Тёмная");
+        assert_eq!(ThemePreference::System.as_str(), "system");
+        assert_eq!(ThemePreference::Dark.as_str(), "dark");
         assert_eq!(FontScale::Small.label(), "Малый");
+        assert_eq!(FontScale::Medium.label(), "Средний");
+        assert_eq!(FontScale::Large.label(), "Большой");
         assert_eq!(FontScale::Large.as_str(), "large");
     }
 
     #[test]
-    fn human_readable_theme_file_has_all_custom_themes() {
-        let set: ThemeSet = serde_json::from_str(include_str!("../themes.json"))
-            .expect("app/themes.json должен быть корректным JSON");
-        for name in [
-            "carbon", "blackout", "graphite", "silver", "barbie", "pony", "gzhel", "guro",
-        ] {
-            let theme = set
-                .themes
-                .iter()
-                .find(|theme| theme.name == name)
-                .unwrap_or_else(|| panic!("в themes.json нет темы {name}"));
-            assert!(
-                theme.colors.background.is_some(),
-                "у темы {name} не задан background"
-            );
-        }
+    fn preferences_map_to_family_modes() {
+        assert_eq!(
+            ThemePreference::System.family(),
+            FamilyThemePreference::System
+        );
+        assert_eq!(
+            ThemePreference::Light.family(),
+            FamilyThemePreference::Light
+        );
+        assert_eq!(ThemePreference::Dark.family(), FamilyThemePreference::Dark);
     }
 
     #[test]
-    fn theme_file_colors_reach_the_kit_theme() {
-        let set: ThemeSet =
-            serde_json::from_str(include_str!("../themes.json")).expect("themes.json");
-        let config = set
-            .themes
-            .iter()
-            .find(|theme| theme.name == "graphite")
-            .cloned()
-            .expect("graphite");
-        let mut theme = Theme::default();
-        theme.apply_config(&Rc::new(config));
-        assert_eq!(theme.mode, ThemeMode::Dark);
-        assert_eq!(theme.background, gpui_kit::rgb(0x2b2d30).into());
+    fn medium_row_height_matches_family_rhythm() {
+        assert!((row_h() - 24.0).abs() < 0.001, "высота строки: {}", row_h());
+    }
+
+    #[test]
+    fn colors_read_list_roles_from_the_theme() {
+        let theme = Theme::default();
+        let c = Colors::new(&theme);
+        assert_eq!(c.primary, theme.primary);
+        assert_eq!(c.hover(), theme.list_hover);
+        assert_eq!(c.selected(), theme.list_active);
+        assert_eq!(c.error(), theme.danger);
+        assert_eq!(c.overlay(), theme.overlay);
     }
 }
 // ── icons ──
