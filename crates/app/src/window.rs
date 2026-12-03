@@ -495,6 +495,7 @@ fn json_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if c <= '\u{1f}' => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }
@@ -852,6 +853,7 @@ impl MainWindow {
                         panel.sort_asc = sort_asc;
                         panel.view_mode = view_mode;
                         panel.is_archive = read.is_archive;
+                        panel.incomplete = read.incomplete;
                         panel.kind = read.kind;
                         panel.encrypted = read.encrypted;
                         panel.all_entries = read.entries;
@@ -912,6 +914,9 @@ pub(crate) struct Panel {
     /// Как показан список: таблица, значки, список (Ctrl+1…4).
     pub(crate) view_mode: ViewMode,
     pub(crate) is_archive: bool,
+    /// `true`, если 7z вернул только частичный листинг; защищает изменения от
+    /// коллизий, которые могли остаться за пределами полученных записей.
+    pub(crate) incomplete: bool,
     pub(crate) kind: Option<String>,
     /// Содержимое архива зашифровано: проверка спросит пароль до запуска.
     pub(crate) encrypted: bool,
@@ -953,6 +958,7 @@ impl Panel {
             sort_asc: true,
             view_mode: ViewMode::Details,
             is_archive: false,
+            incomplete: false,
             kind: None,
             encrypted: false,
             error: None,
@@ -987,12 +993,19 @@ impl Panel {
     }
 
     pub(crate) fn address(&self) -> String {
-        let mut text = self.path.display().to_string();
-        if !text.ends_with(std::path::MAIN_SEPARATOR) {
-            text.push(std::path::MAIN_SEPARATOR);
-        }
+        let mut text = encode_address_path(&self.path);
         if self.is_archive {
-            text.push_str(&self.prefix.replace('/', std::path::MAIN_SEPARATOR_STR));
+            if !self.prefix.is_empty() && !text.ends_with(std::path::MAIN_SEPARATOR) {
+                text.push(std::path::MAIN_SEPARATOR);
+            }
+            text.push_str(
+                &self
+                    .prefix
+                    .replace('/', std::path::MAIN_SEPARATOR_STR)
+                    .replace('%', "%25"),
+            );
+        } else if !text.ends_with(std::path::MAIN_SEPARATOR) {
+            text.push(std::path::MAIN_SEPARATOR);
         }
         text
     }
@@ -1021,7 +1034,47 @@ impl Panel {
 mod tests_panel {
     // Не `super::*`: он тянет макрос `test` из prelude кита, и `#[test]`
     // раскручивается сам в себя до предела рекурсии.
-    use crate::prelude::{Entry, Panel, prefix_exists, resolve_address, temp_open_dir};
+    use super::json_str;
+    use crate::prelude::{
+        Entry, Panel, encode_address_path, prefix_exists, resolve_address, temp_open_dir,
+    };
+
+    #[test]
+    fn json_string_escapes_all_control_characters() {
+        let encoded = json_str("tab\tline\nreturn\rnul\0bell\u{0007}");
+        assert_eq!(encoded, "\"tab\\tline\\nreturn\\rnul\\u0000bell\\u0007\"");
+    }
+
+    #[test]
+    fn archive_root_address_roundtrips_without_trailing_separator() {
+        let directory = temp_open_dir().unwrap();
+        let archive = directory.join("root.7z");
+        std::fs::write(&archive, b"archive").unwrap();
+        let mut panel = Panel::open(archive.clone(), None);
+        panel.is_archive = true;
+        let address = panel.address();
+        assert_eq!(address, archive.display().to_string());
+        let (path, prefix) = resolve_address(&directory, &address).unwrap();
+        assert_eq!(path, archive);
+        assert!(prefix.is_empty());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn address_roundtrips_non_utf8_path_bytes() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let directory = temp_open_dir().unwrap();
+        let archive = directory.join(std::ffi::OsString::from_vec(b"broken-\xff.7z".to_vec()));
+        std::fs::write(&archive, b"archive").unwrap();
+        let address = encode_address_path(&archive);
+        assert!(address.contains("%FF"));
+        let (path, prefix) = resolve_address(&directory, &address).unwrap();
+        assert_eq!(path, archive);
+        assert!(prefix.is_empty());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn address_roundtrip_resolves_directory() {

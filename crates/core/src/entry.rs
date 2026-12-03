@@ -98,6 +98,9 @@ pub fn group_digits(value: u64) -> String {
 
 /// `8284` → `8 KiB` — целые KiB/MiB/GiB/TiB, как в колонке размера 7-Zip.
 pub fn human_size(bytes: u64) -> String {
+    if bytes > 0 && bytes < 1024 {
+        return "<1 KiB".to_string();
+    }
     const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes >> 10;
     let mut unit = UNITS[0];
@@ -275,6 +278,8 @@ mod tests {
     #[test]
     fn human_size_uses_whole_units_like_7zip() {
         assert_eq!(human_size(0), "0 KiB");
+        assert_eq!(human_size(1), "<1 KiB");
+        assert_eq!(human_size(1023), "<1 KiB");
         assert_eq!(human_size(8284), "8 KiB");
         assert_eq!(human_size(1024), "1 KiB");
         assert_eq!(human_size(5 * 1024 * 1024), "5 MiB");
