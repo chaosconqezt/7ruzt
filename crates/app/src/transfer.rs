@@ -416,6 +416,13 @@ impl MainWindow {
         if files.is_empty() {
             return;
         }
+        if self.panels[panel_index].is_archive && self.panels[panel_index].incomplete {
+            self.notice = Some(
+                "Список архива неполон; добавление заблокировано, чтобы не заменить существующую запись. Перечитайте архив и повторите операцию."
+                    .to_string(),
+            );
+            return;
+        }
 
         let panel = self.panel(panel_index);
 
@@ -1106,6 +1113,7 @@ pub(crate) struct PanelRead {
     pub encrypted: bool,
     pub is_archive: bool,
     /// Неполный листинг: часть записей 7z прочитать не смог.
+    pub incomplete: bool,
     pub warning: Option<String>,
 }
 
@@ -1123,6 +1131,7 @@ pub(crate) fn read_panel(
             kind: None,
             encrypted: false,
             is_archive: false,
+            incomplete: false,
             warning: None,
         })
     } else {
@@ -1139,8 +1148,94 @@ pub(crate) fn read_panel(
             kind: listing.kind,
             encrypted: listing.encrypted,
             is_archive: true,
+            incomplete: listing.incomplete,
             warning,
         })
+    }
+}
+
+/// Отображает путь в адресной строке без потери не-UTF-8 байтов на Unix.
+/// `%` кодируется как `%25`, чтобы обратное преобразование было однозначным.
+pub(crate) fn encode_address_path(path: &std::path::Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        encode_address_bytes(path.as_os_str().as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        path.display().to_string()
+    }
+}
+
+#[cfg(unix)]
+fn encode_address_bytes(bytes: &[u8]) -> String {
+    let mut encoded = String::new();
+    let mut offset = 0;
+    while offset < bytes.len() {
+        match std::str::from_utf8(&bytes[offset..]) {
+            Ok(valid) => {
+                encoded.push_str(&valid.replace('%', "%25"));
+                break;
+            }
+            Err(error) => {
+                let valid_len = error.valid_up_to();
+                if valid_len > 0 {
+                    let valid = std::str::from_utf8(&bytes[offset..offset + valid_len])
+                        .expect("valid_up_to guarantees valid UTF-8");
+                    encoded.push_str(&valid.replace('%', "%25"));
+                    offset += valid_len;
+                    continue;
+                }
+                encoded.push_str(&format!("%{:02X}", bytes[offset]));
+                offset += 1;
+            }
+        }
+    }
+    encoded
+}
+
+fn decode_address_path(address: &str) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let raw = address.as_bytes();
+        let mut bytes = Vec::with_capacity(raw.len());
+        let mut offset = 0;
+        while offset < raw.len() {
+            if raw[offset] == b'%' && offset + 2 < raw.len()
+                && let (Some(high), Some(low)) =
+                    (hex_digit(raw[offset + 1]), hex_digit(raw[offset + 2]))
+            {
+                bytes.push((high << 4) | low);
+                offset += 3;
+                continue;
+            }
+            let character = address[offset..]
+                .chars()
+                .next()
+                .expect("offset is within the UTF-8 string");
+            let mut buffer = [0; 4];
+            bytes.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+            offset += character.len_utf8();
+        }
+        PathBuf::from(OsString::from_vec(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(address)
+    }
+}
+
+#[cfg(unix)]
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -1154,7 +1249,7 @@ pub(crate) fn resolve_address(
     if address.is_empty() {
         return Err("Введите путь к папке или архиву".to_string());
     }
-    let requested = base.join(&address);
+    let requested = base.join(decode_address_path(&address));
     if requested.is_dir() {
         let path = requested.canonicalize().map_err(|err| fs_error(&err))?;
         return Ok((path, String::new()));
