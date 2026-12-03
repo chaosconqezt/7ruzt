@@ -1205,7 +1205,8 @@ fn decode_address_path(address: &str) -> PathBuf {
         let mut bytes = Vec::with_capacity(raw.len());
         let mut offset = 0;
         while offset < raw.len() {
-            if raw[offset] == b'%' && offset + 2 < raw.len()
+            if raw[offset] == b'%'
+                && offset + 2 < raw.len()
                 && let (Some(high), Some(low)) =
                     (hex_digit(raw[offset + 1]), hex_digit(raw[offset + 2]))
             {

@@ -1,0 +1,2 @@
+# Keep checksum-pinned vendor payloads byte-identical across operating systems.
+vendor/7zip/** -text
