@@ -2,8 +2,10 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::format::first_7z_volume;
+use crate::fs::{ConflictPolicy, move_paths};
 use crate::run::{Progress, RunError, failure_reason, run_7z, run_7z_captured};
 
 /// Что делать с уже существующими файлами. Интерактивный вопрос «перезаписать?»
@@ -59,7 +61,7 @@ impl ExtractRequest {
             destination: destination.into(),
             entries: Vec::new(),
             password: None,
-            overwrite: Overwrite::All,
+            overwrite: Overwrite::Skip,
             path_mode: PathMode::Full,
         }
     }
@@ -75,6 +77,7 @@ pub struct ExtractSummary {
 
 #[derive(Debug)]
 pub enum ExtractError {
+    InvalidInput(String),
     Spawn(std::io::Error),
     Io(std::io::Error),
     Failed {
@@ -87,6 +90,7 @@ pub enum ExtractError {
 impl std::fmt::Display for ExtractError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InvalidInput(message) => f.write_str(message),
             Self::Spawn(err) => write!(f, "не удалось запустить 7z: {err}"),
             Self::Io(err) => write!(f, "ошибка ввода-вывода: {err}"),
             Self::Failed {
@@ -142,12 +146,224 @@ pub fn build_args(request: &ExtractRequest, utf8_console: bool) -> Vec<OsString>
 
     // Конец переключателей: дальше только имена.
     args.push("--".into());
-    args.push(request.archive.clone().into_os_string());
+    args.push(first_7z_volume(&request.archive).into_os_string());
     args.extend(request.entries.iter().cloned().map(OsString::from));
     args
 }
 
-/// Распаковывает архив. Блокирующая: вызывающий запускает её в фоновом потоке.
+/// Может ли `-aoa` заменить архив самим собой через одноимённую запись.
+/// Канонизация учитывает `..`, симлинки и регистр/алиасы путей на Windows.
+fn would_overwrite_archive(request: &ExtractRequest) -> bool {
+    if request.overwrite != Overwrite::All {
+        return false;
+    }
+    let archive = first_7z_volume(&request.archive);
+    let Some(name) = archive.file_name() else {
+        return false;
+    };
+    let output = request.destination.join(name);
+    matches!(
+        (archive.canonicalize(), output.canonicalize()),
+        (Ok(archive), Ok(output)) if archive == output
+    )
+}
+
+/// Временный каталог рядом с целью: при ошибке 7z его содержимое удаляется,
+/// поэтому частичные файлы не попадают в целевую папку.
+struct ExtractStage {
+    path: PathBuf,
+}
+
+impl ExtractStage {
+    fn new(destination: &Path) -> std::io::Result<Self> {
+        use std::sync::atomic::AtomicU64;
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
+        let parent = destination
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        loop {
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(".7ruzt-extract-{}-{sequence}", std::process::id()));
+            // `mut` нужен только на unix: там `mode()` берёт &mut self;
+            // на Windows блок с cfg не компилируется, и мьют был бы лишним.
+            #[allow(unused_mut)]
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for ExtractStage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+#[derive(Default)]
+struct StageCommit {
+    skipped: usize,
+    errors: Vec<(PathBuf, String)>,
+    cancelled: bool,
+}
+
+fn install_staged_path(
+    source: &Path,
+    target_dir: &Path,
+    policy: ConflictPolicy,
+    cancelled: &AtomicBool,
+    report: &mut StageCommit,
+) {
+    if cancelled.load(Ordering::Relaxed) {
+        report.cancelled = true;
+        return;
+    }
+    let source_meta = match std::fs::symlink_metadata(source) {
+        Ok(meta) => meta,
+        Err(error) => {
+            report
+                .errors
+                .push((source.to_path_buf(), error.to_string()));
+            return;
+        }
+    };
+    let Some(name) = source.file_name() else {
+        report
+            .errors
+            .push((source.to_path_buf(), "у объекта нет имени".to_string()));
+        return;
+    };
+    let target = target_dir.join(name);
+    let target_meta = match std::fs::symlink_metadata(&target) {
+        Ok(meta) => Some(meta),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            report.errors.push((target, error.to_string()));
+            return;
+        }
+    };
+
+    // Если каталог назначения уже есть, сливаем его рекурсивно: пропуск всей
+    // папки целиком потерял бы новые файлы при `Overwrite::Skip`.
+    if source_meta.is_dir() && target_meta.as_ref().is_some_and(|meta| meta.is_dir()) {
+        let entries = match std::fs::read_dir(source) {
+            Ok(entries) => entries,
+            Err(error) => {
+                report
+                    .errors
+                    .push((source.to_path_buf(), error.to_string()));
+                return;
+            }
+        };
+        for entry in entries {
+            match entry {
+                Ok(entry) => install_staged_path(&entry.path(), &target, policy, cancelled, report),
+                Err(error) => report
+                    .errors
+                    .push((source.to_path_buf(), error.to_string())),
+            }
+            if report.cancelled {
+                break;
+            }
+        }
+        return;
+    }
+
+    let mut no_progress = |_| {};
+    let result = move_paths(
+        &[source.to_path_buf()],
+        target_dir,
+        policy,
+        cancelled,
+        &mut no_progress,
+    );
+    report.skipped += result.skipped;
+    report.cancelled |= result.cancelled;
+    report.errors.extend(
+        result
+            .errors
+            .into_iter()
+            .map(|(path, error)| (path, error.to_string())),
+    );
+}
+
+fn commit_stage(
+    stage: &ExtractStage,
+    request: &ExtractRequest,
+    cancelled: &AtomicBool,
+) -> Result<ExtractSummary, ExtractError> {
+    std::fs::create_dir_all(&request.destination).map_err(ExtractError::Io)?;
+    let sources = std::fs::read_dir(&stage.path)
+        .map_err(ExtractError::Io)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ExtractError::Io)?;
+    let policy = match request.overwrite {
+        Overwrite::All => ConflictPolicy::Replace,
+        Overwrite::Skip => ConflictPolicy::Skip,
+        Overwrite::Rename => ConflictPolicy::Rename,
+    };
+    let mut report = StageCommit::default();
+    for source in sources {
+        install_staged_path(
+            &source,
+            &request.destination,
+            policy,
+            cancelled,
+            &mut report,
+        );
+        if report.cancelled {
+            break;
+        }
+    }
+
+    let mut warnings = String::new();
+    if report.skipped > 0 {
+        warnings.push_str(&format!(
+            "Пропущено существующих объектов: {}.",
+            report.skipped
+        ));
+    }
+    for (path, error) in &report.errors {
+        if !warnings.is_empty() {
+            warnings.push('\n');
+        }
+        warnings.push_str(&format!(
+            "Не удалось установить «{}»: {error}",
+            path.display()
+        ));
+    }
+    if report.cancelled {
+        if !warnings.is_empty() {
+            warnings.push('\n');
+        }
+        warnings
+            .push_str("Установка результатов отменена; часть файлов могла быть уже установлена.");
+    }
+    Ok(ExtractSummary {
+        code: if !report.errors.is_empty() || report.cancelled {
+            1
+        } else {
+            0
+        },
+        warnings,
+        cancelled: report.cancelled,
+    })
+}
+
+/// Распаковывает архив в staging-каталог и переносит файлы в цель только после
+/// успешного завершения 7z. Блокирующая: вызывающий запускает её в фоне.
 pub fn extract(
     exe: &Path,
     request: &ExtractRequest,
@@ -155,7 +371,16 @@ pub fn extract(
     cancelled: &AtomicBool,
     on_progress: impl FnMut(Progress),
 ) -> Result<ExtractSummary, ExtractError> {
-    let args = build_args(request, utf8_console);
+    if would_overwrite_archive(request) {
+        return Err(ExtractError::InvalidInput(
+            "Распаковка не может перезаписать исходный архив. Выберите другую папку или пропуск существующих файлов."
+                .to_string(),
+        ));
+    }
+    let stage = ExtractStage::new(&request.destination).map_err(ExtractError::Io)?;
+    let mut staged_request = request.clone();
+    staged_request.destination = stage.path.clone();
+    let args = build_args(&staged_request, utf8_console);
     let outcome = run_7z(exe, &args, cancelled, on_progress).map_err(|err| match err {
         RunError::Spawn(err) => ExtractError::Spawn(err),
         RunError::Io(err) => ExtractError::Io(err),
@@ -171,25 +396,28 @@ pub fn extract(
 
     match outcome.code {
         0 => {
-            let warnings = if outcome.no_files && !request.entries.is_empty() {
-                "Выбранные записи не найдены: 7z не распаковал ни одного файла.".to_string()
-            } else {
-                String::new()
-            };
-            Ok(ExtractSummary {
-                code: 0,
-                warnings,
-                cancelled: false,
-            })
+            let mut summary = commit_stage(&stage, request, cancelled)?;
+            if outcome.no_files && !request.entries.is_empty() {
+                summary.code = 1;
+                if !summary.warnings.is_empty() {
+                    summary.warnings.push('\n');
+                }
+                summary
+                    .warnings
+                    .push_str("Выбранные записи не найдены: 7z не распаковал ни одного файла.");
+            }
+            Ok(summary)
         }
-        // 1 — «завершено с предупреждениями»: часть файлов не распакована,
-        // но это не повод считать операцию проваленной.
+        // При предупреждении результат не коммитим: в staging могли остаться
+        // усечённые записи, которые затем нельзя отличить от корректных.
         1 => {
             let mut warnings = outcome.warning_text();
-            if outcome.no_files && !request.entries.is_empty() {
-                warnings
-                    .push_str("\nВыбранные записи не найдены: 7z не распаковал ни одного файла.");
+            if !warnings.is_empty() {
+                warnings.push('\n');
             }
+            warnings.push_str(
+                "Частичные результаты удалены, так как распаковка завершилась с предупреждениями.",
+            );
             Ok(ExtractSummary {
                 code: 1,
                 warnings,
@@ -219,6 +447,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extract_request_defaults_to_skip_existing_files() {
+        assert_eq!(
+            ExtractRequest::new("a.7z", "out").overwrite,
+            Overwrite::Skip
+        );
+    }
+
+    #[test]
     fn args_contain_destination_and_flags() {
         let mut request = ExtractRequest::new("a.7z", "out dir");
         request.overwrite = Overwrite::Skip;
@@ -233,6 +469,100 @@ mod tests {
         let separator = args.iter().position(|arg| arg == "--").expect("нужен --");
         assert_eq!(args[separator + 1], "a.7z");
         assert_eq!(args.len(), separator + 2, "без шаблонов после архива пусто");
+    }
+
+    #[test]
+    fn staged_results_are_installed_only_after_successful_extraction() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
+        let root = std::env::temp_dir().join(format!(
+            "archiver-extract-stage-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let destination = root.join("out");
+        std::fs::create_dir_all(&root).unwrap();
+        let request = ExtractRequest::new("input.7z", &destination);
+        let stage = ExtractStage::new(&destination).unwrap();
+        std::fs::write(stage.path.join("complete.bin"), b"complete data").unwrap();
+
+        let summary = commit_stage(&stage, &request, &AtomicBool::new(false)).unwrap();
+        assert_eq!(summary.code, 0);
+        assert_eq!(
+            std::fs::read(destination.join("complete.bin")).unwrap(),
+            b"complete data"
+        );
+        let staged_path = stage.path.clone();
+        drop(stage);
+        assert!(!staged_path.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn skip_policy_merges_new_files_into_existing_directories() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
+        let root = std::env::temp_dir().join(format!(
+            "archiver-extract-merge-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let destination = root.join("out");
+        std::fs::create_dir_all(destination.join("nested")).unwrap();
+        std::fs::write(destination.join("nested/existing.txt"), b"keep").unwrap();
+        let request = ExtractRequest::new("input.7z", &destination);
+        let stage = ExtractStage::new(&destination).unwrap();
+        std::fs::create_dir_all(stage.path.join("nested")).unwrap();
+        std::fs::write(stage.path.join("nested/existing.txt"), b"replace").unwrap();
+        std::fs::write(stage.path.join("nested/new.txt"), b"new").unwrap();
+
+        let summary = commit_stage(&stage, &request, &AtomicBool::new(false)).unwrap();
+        assert_eq!(
+            std::fs::read(destination.join("nested/existing.txt")).unwrap(),
+            b"keep"
+        );
+        assert_eq!(
+            std::fs::read(destination.join("nested/new.txt")).unwrap(),
+            b"new"
+        );
+        assert_eq!(summary.code, 0);
+        assert!(summary.warnings.contains("Пропущено"));
+
+        drop(stage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn overwrite_all_cannot_target_the_source_archive() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
+        let directory = std::env::temp_dir().join(format!(
+            "archiver-extract-protect-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let archive = directory.join("victim.7z");
+        std::fs::write(&archive, b"archive").unwrap();
+
+        let mut request = ExtractRequest::new(&archive, &directory);
+        request.overwrite = Overwrite::All;
+        assert!(would_overwrite_archive(&request));
+        request.overwrite = Overwrite::Skip;
+        assert!(!would_overwrite_archive(&request));
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn extraction_from_a_later_7z_volume_uses_first_volume() {
+        let request = ExtractRequest::new("backup.7z.002", "out");
+        let args = arg_text(build_args(&request, true));
+        let separator = args.iter().position(|arg| arg == "--").unwrap();
+        assert_eq!(args[separator + 1], "backup.7z.001");
     }
 
     #[cfg(unix)]
@@ -450,7 +780,7 @@ pub fn build_test_args(request: &TestRequest, utf8_console: bool) -> Vec<OsStrin
     }
 
     args.push("--".into());
-    args.push(request.archive.clone().into_os_string());
+    args.push(first_7z_volume(&request.archive).into_os_string());
     args.extend(request.entries.iter().cloned().map(OsString::from));
     args
 }
@@ -527,6 +857,14 @@ mod tests_test {
             separator + 2,
             "без выделения после архива пусто"
         );
+    }
+
+    #[test]
+    fn test_from_a_later_7z_volume_uses_first_volume() {
+        let request = TestRequest::new("backup.7z.002");
+        let args = arg_text(build_test_args(&request, true));
+        let separator = args.iter().position(|arg| arg == "--").unwrap();
+        assert_eq!(args[separator + 1], "backup.7z.001");
     }
 
     #[test]

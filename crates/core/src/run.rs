@@ -136,7 +136,7 @@ fn run_7z_inner(
     let (sender, receiver) = channel();
     let reader = std::thread::spawn(move || match stdout {
         Some(stdout) => read_progress(stdout, sender, capture),
-        None => (Vec::new(), String::new(), false),
+        None => Ok((Vec::new(), String::new(), false)),
     });
 
     let error_reader = std::thread::spawn(move || {
@@ -166,7 +166,14 @@ fn run_7z_inner(
     }
 
     let status = child.wait().map_err(RunError::Io)?;
-    let (diagnostics, stdout_text, no_files) = reader.join().unwrap_or_default();
+    let (diagnostics, stdout_text, no_files) = reader
+        .join()
+        .map_err(|_| {
+            RunError::Io(std::io::Error::other(
+                "поток чтения stdout завершился паникой",
+            ))
+        })?
+        .map_err(RunError::Io)?;
     let stderr_text = error_reader.join().unwrap_or_default();
 
     Ok(RunOutcome {
@@ -200,7 +207,7 @@ fn read_progress(
     mut stdout: impl Read,
     sender: std::sync::mpsc::Sender<Progress>,
     capture: bool,
-) -> (Vec<String>, String, bool) {
+) -> std::io::Result<(Vec<String>, String, bool)> {
     let mut chunk = [0u8; 4096];
     let mut token: Vec<u8> = Vec::new();
     let mut last_percent: Option<u8> = None;
@@ -210,8 +217,9 @@ fn read_progress(
 
     loop {
         let read = match stdout.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
             Ok(read) => read,
+            Err(error) => return Err(error),
         };
 
         for &byte in &chunk[..read] {
@@ -249,7 +257,7 @@ fn read_progress(
         output.push_str(&String::from_utf8_lossy(&token));
         output.push('\n');
     }
-    (diagnostics, output, no_files)
+    Ok((diagnostics, output, no_files))
 }
 
 fn flush_token(
@@ -269,10 +277,9 @@ fn flush_token(
         *no_files = true;
     }
 
-    // Прогресс и имена файлов — не ошибки. Проверяем диагностику только на
-    // строках, где не нашлось ни процента, ни имени.
+    // Проверка не печатает имена файлов с `-bb1`; её строки могут быть
+    // диагностикой, поэтому проверяем их независимо от процента.
     if update.percent.is_none()
-        && update.item.is_none()
         && let Some(line) = diagnostic_line(&text)
         && diagnostics.len() < MAX_DIAGNOSTICS
         && diagnostics.last().map(String::as_str) != Some(line)
@@ -287,36 +294,32 @@ fn flush_token(
         *last = Some(value);
         let _ = sender.send(Progress::Percent(value));
     }
-    if let Some(item) = update.item {
-        let _ = sender.send(Progress::Item(item));
-    }
 }
 
 /// Разобранная строка прогресса 7-Zip.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ProgressUpdate {
     percent: Option<u8>,
-    item: Option<String>,
 }
 
-/// Разбирает токен 7-Zip: ` 36% 4 + src/file.dat` → процент.
-///
-/// Имя файла из этой же строки **не** отдаём: 7-Zip с `-bb1` печатает его
-/// ещё и отдельной строкой `+ файл`, и если брать оба источника, счётчик
-/// файлов удвоится. Имена разбирает [`item_name`].
+/// Разбирает только числовой процент из токена `-bsp1`.
+/// Имена отдельных файлов 7-Zip в режимах приложения не выдаёт.
 fn parse_progress(token: &str) -> ProgressUpdate {
     let text = token.trim();
     if text.is_empty() {
         return ProgressUpdate::default();
     }
 
-    // Строка списка файлов (`+ path`), а не прогресс: процент внутри имени
-    // файла (`50%.txt`) прогрессом не считается.
-    if let Some(item) = item_name(text.trim_start()) {
-        return ProgressUpdate {
-            percent: None,
-            item: Some(item.to_string()),
-        };
+    // Строки списка файлов (`+ путь`, `- путь`, `U путь`, `T путь`) — не
+    // прогресс: процент внутри имени файла (`+ file 50%.txt`) учитывать
+    // нельзя. Старый парсер отсекал их через `item_name`; после удаления
+    // функции эта проверка потерялась.
+    if text.starts_with("+ ")
+        || text.starts_with("- ")
+        || text.starts_with("U ")
+        || text.starts_with("T ")
+    {
+        return ProgressUpdate::default();
     }
 
     let bytes = text.as_bytes();
@@ -336,7 +339,6 @@ fn parse_progress(token: &str) -> ProgressUpdate {
         {
             return ProgressUpdate {
                 percent: Some(value.min(100) as u8),
-                item: None,
             };
         }
         search_from = percent_at + 1;
@@ -345,27 +347,32 @@ fn parse_progress(token: &str) -> ProgressUpdate {
     ProgressUpdate::default()
 }
 
-/// Строка вывода 7z, которая объясняет проблему. Имена файлов (`- name`, `T name`)
-/// отбрасываем: файл с именем `error.log` — не сообщение об ошибке.
+/// Строка вывода 7z, которая объясняет проблему. Диагностические префиксы
+/// фильтруют обычные имена файлов, которые `-bb1` печатает без маркировки.
 pub fn diagnostic_line(token: &str) -> Option<&str> {
     let line = token.trim();
-    if line.is_empty() || item_name(line).is_some() {
+    if line.is_empty() {
         return None;
     }
 
     let lower = line.to_lowercase();
-    const NEEDLES: [&str; 6] = [
-        "error",
-        "warning",
+    const PREFIXES: [&str; 11] = [
+        "error:",
+        "errors:",
+        "open error:",
+        "warning:",
+        "warnings:",
+        "sub items errors:",
         "cannot open",
         "can't open",
         "wrong password",
+        "data error",
         // 7z спрашивает пароль сам, если его не дали: stdin у нас пуст,
         // и это единственное объяснение кода 255 «Break signaled».
         "enter password",
     ];
 
-    (NEEDLES.iter().any(|needle| lower.contains(needle)) && explains_something(line))
+    (PREFIXES.iter().any(|prefix| lower.starts_with(prefix)) && explains_something(line))
         .then_some(line)
 }
 
@@ -381,24 +388,6 @@ fn explains_something(line: &str) -> bool {
         .unwrap_or(line)
         .trim();
     rest.split_whitespace().count() > 1
-}
-
-/// Имя файла из строки `+ path` (добавление), `- path` (извлечение) или
-/// `T path` (проверка).
-///
-/// 7z сыплет в stdout служебными строками («Scanning the drive», «Extracting
-/// archive»), настоящие имена идут с префиксом. Всё остальное в статус-бар
-/// тащить незачем. `+` обязательно: при упаковке 7-Zip пишет именно так.
-pub fn item_name(token: &str) -> Option<&str> {
-    let rest = token.trim_start();
-    let rest = rest
-        .strip_prefix("+ ")
-        .or_else(|| rest.strip_prefix("- "))
-        .or_else(|| rest.strip_prefix("U "))
-        // При проверке 7-Zip метит имена буквой `T`: `T a.txt`.
-        .or_else(|| rest.strip_prefix("T "))?;
-    let name = rest.trim();
-    if name.is_empty() { None } else { Some(name) }
 }
 
 /// Первая непустая строка — для короткого сообщения об ошибке.
@@ -433,6 +422,25 @@ fn arg_text(args: Vec<OsString>) -> Vec<String> {
 mod tests {
     use super::*;
 
+    struct ReadFails;
+
+    impl std::io::Read for ReadFails {
+        fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("read failed"))
+        }
+    }
+
+    #[test]
+    fn progress_reader_propagates_read_errors() {
+        let (sender, _receiver) = channel();
+        assert_eq!(
+            read_progress(ReadFails, sender, false)
+                .unwrap_err()
+                .to_string(),
+            "read failed"
+        );
+    }
+
     #[test]
     fn percent_lines_are_recognised() {
         assert_eq!(parse_progress(" 34%").percent, Some(34));
@@ -445,14 +453,10 @@ mod tests {
 
     #[test]
     fn progress_line_does_not_duplicate_the_file_name() {
-        // Имя файла уже придёт отдельной строкой `+ file`; брать его ещё и из
-        // строки прогресса — значит удвоить счётчик «Файлов» в окне.
+        // Дополнительные поля после процента не считаются именем файла.
         assert_eq!(
             parse_progress(" 36% 4 + src/file_4.dat"),
-            ProgressUpdate {
-                percent: Some(36),
-                item: None,
-            }
+            ProgressUpdate { percent: Some(36) }
         );
         assert_eq!(parse_progress(" 72% 7 - src/file_07.dat").percent, Some(72));
         assert_eq!(parse_progress(" 50% 5 T src/file_05.dat").percent, Some(50));
@@ -464,13 +468,7 @@ mod tests {
         assert_eq!(parse_progress("        ").percent, None);
         assert_eq!(parse_progress(" 16% 2 + a.bin").percent, Some(16));
         // Процент внутри имени файла не считается прогрессом.
-        assert_eq!(
-            parse_progress("+ file 50%.txt"),
-            ProgressUpdate {
-                percent: None,
-                item: Some("file 50%.txt".to_string()),
-            }
-        );
+        assert_eq!(parse_progress("+ file 50%.txt"), ProgressUpdate::default());
     }
 
     #[test]
@@ -478,24 +476,6 @@ mod tests {
         assert_eq!(parse_progress(""), ProgressUpdate::default());
         assert_eq!(parse_progress("   "), ProgressUpdate::default());
         assert_eq!(parse_progress("abc%"), ProgressUpdate::default());
-    }
-
-    #[test]
-    fn prefixed_lines_are_file_names() {
-        // Упаковка: `+`; извлечение: `-`; проверка: `T`; обновление: `U`.
-        assert_eq!(item_name("+ docs/readme.txt"), Some("docs/readme.txt"));
-        assert_eq!(item_name("- docs/readme.txt"), Some("docs/readme.txt"));
-        assert_eq!(item_name("  - a.bin"), Some("a.bin"));
-        assert_eq!(item_name("U a.bin"), Some("a.bin"));
-        assert_eq!(item_name("T a.bin"), Some("a.bin"));
-        assert_eq!(item_name("T T space.txt"), Some("T space.txt"));
-        // Служебные строки 7z отбрасываем.
-        assert_eq!(item_name("Scanning the drive for archives:"), None);
-        assert_eq!(item_name("Extracting archive: sample.7z"), None);
-        assert_eq!(item_name("0M Scan C:\\work\\"), None);
-        assert_eq!(item_name("- "), None);
-        assert_eq!(item_name("+ "), None);
-        assert_eq!(item_name("T "), None);
     }
 
     #[test]
@@ -528,30 +508,27 @@ mod tests {
 
     #[test]
     fn file_names_and_progress_are_not_errors() {
-        // Файл с «error» в имени — не сообщение об ошибке.
-        assert_eq!(diagnostic_line("T error.log"), None);
-        assert_eq!(diagnostic_line("- docs/error.txt"), None);
+        // Список `-bb1` содержит обычные имена, не токены `+ path`.
+        assert_eq!(diagnostic_line("error.log"), None);
+        assert_eq!(diagnostic_line("docs/error.txt"), None);
         assert_eq!(diagnostic_line(" 34%"), None);
         assert_eq!(diagnostic_line("Everything is Ok"), None);
         assert_eq!(diagnostic_line(""), None);
     }
 
     #[test]
-    fn clear_prev_backspaces_flush_percent_and_file_while_running() {
-        // Так выглядит сырой поток 7z: ClearPrev (`\b`, пробелы, `\b`) перед
-        // каждой порцией. Без разбора `\x08` всё это пришло бы одним куском в EOF.
-        let raw = b"\x08\x08  0%\x08\x08        \x08\x08 16% 2 + a.bin\n+ a.bin\n\x08\x08        \x08\x08 32% 5 + b.bin\n+ b.bin\n";
+    fn clear_prev_backspaces_flush_percent_while_running() {
+        // ClearPrev (`\b`, пробелы, `\b`) разделяет обновления прогресса.
+        let raw = b"\x08\x08  0%\x08\x08        \x08\x08 16% 2\x08\x08        \x08\x08 32% 5\n";
         let (sender, receiver) = channel();
-        let (diagnostics, _, _) = read_progress(&raw[..], sender, false);
+        let (diagnostics, _, _) = read_progress(&raw[..], sender, false).unwrap();
         assert!(diagnostics.is_empty());
         assert_eq!(
             receiver.try_iter().collect::<Vec<_>>(),
             vec![
                 Progress::Percent(0),
                 Progress::Percent(16),
-                Progress::Item("a.bin".to_string()),
-                Progress::Percent(32),
-                Progress::Item("b.bin".to_string()),
+                Progress::Percent(32)
             ]
         );
     }
@@ -559,7 +536,8 @@ mod tests {
     #[test]
     fn no_files_to_process_is_not_lost() {
         let (sender, _receiver) = channel();
-        let (_, _, no_files) = read_progress(b"No files to process\n".as_slice(), sender, false);
+        let (_, _, no_files) =
+            read_progress(b"No files to process\n".as_slice(), sender, false).unwrap();
         assert!(no_files);
     }
 
@@ -598,7 +576,8 @@ mod tests {
             " 34%\rT warning.log\n- error.txt\nWARNING: Some files were skipped\nWarnings: 1\n";
         for capture in [false, true] {
             let (sender, _receiver) = channel();
-            let (diagnostics, stdout, _) = read_progress(stdout.as_bytes(), sender, capture);
+            let (diagnostics, stdout, _) =
+                read_progress(stdout.as_bytes(), sender, capture).unwrap();
             let outcome = RunOutcome {
                 code: 1,
                 stderr: String::new(),

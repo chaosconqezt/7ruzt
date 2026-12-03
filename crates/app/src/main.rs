@@ -146,7 +146,7 @@ fn main() {
         let path = path.clone();
         let prefix = prefix.clone();
         let workspace_root = workspace_root.clone();
-        let (window_handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
+        let (window_handle, view) = match gpui_kit::open_window(options, cx, move |window, cx| {
             let path = path.clone();
             let prefix = prefix.clone();
             let workspace_root = workspace_root.clone();
@@ -172,8 +172,13 @@ fn main() {
             let focus = view.read(cx).focus.clone();
             window.focus(&focus, cx);
             view
-        })
-        .expect("не удалось открыть окно");
+        }) {
+            Ok(opened) => opened,
+            Err(error) => {
+                eprintln!("не удалось открыть окно: {error:?}");
+                return;
+            }
+        };
 
         let automated = !test_keys.is_empty()
             || dump_state_target.is_some()

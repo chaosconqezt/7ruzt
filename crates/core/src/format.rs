@@ -16,10 +16,41 @@ const EXTENSIONS: [&str; 38] = [
     "esd", "msi", "msp", "udf", "xar", "cpio", "rpm", "deb", "dmg", "vhd", "vhdx", "squashfs",
 ];
 
+/// Путь к первому тому многотомного 7z-набора.
+///
+/// 7-Zip требует открывать набор через `.001`: последующие тома распознаются
+/// нами как архивы для удобства входа, но сам движок не открывает `.002` и выше.
+/// Остальные форматы и одиночные файлы не меняются.
+pub fn first_7z_volume(path: &std::path::Path) -> std::path::PathBuf {
+    use std::ffi::OsString;
+
+    let Some(number) = path.extension().and_then(|ext| ext.to_str()) else {
+        return path.to_path_buf();
+    };
+    if !is_volume_suffix(number) {
+        return path.to_path_buf();
+    }
+
+    let Some(stem) = path.file_stem() else {
+        return path.to_path_buf();
+    };
+    if !std::path::Path::new(stem)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("7z"))
+    {
+        return path.to_path_buf();
+    }
+
+    let mut first = OsString::from(stem);
+    first.push(".001");
+    path.with_file_name(first)
+}
+
 /// Похоже ли имя файла на архив.
 ///
-/// Учитывает тома (`backup.7z.001` — это тоже архив, 7z открывает его с любого
-/// тома) и регистр (`PHOTO.JPG` не архив, а `PHOTO.ZIP` — архив).
+/// Учитывает тома (`backup.7z.001` — это тоже архив, 7z открывает его с `.001`)
+/// и регистр (`PHOTO.JPG` не архив, а `PHOTO.ZIP` — архив).
 pub fn is_archive_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
 
@@ -37,7 +68,7 @@ pub fn is_archive_name(name: &str) -> bool {
 
 /// `001` … `999` — номер тома.
 fn is_volume_suffix(tail: &str) -> bool {
-    tail.len() == 3 && tail.bytes().all(|byte| byte.is_ascii_digit())
+    tail != "000" && tail.len() == 3 && tail.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Можно ли добавлять файлы в этот архив. Читать умеем больше форматов,
@@ -85,6 +116,32 @@ mod tests {
         // Хвост не из трёх цифр — уже не номер тома.
         assert!(!is_archive_name("backup.7z.01"));
         assert!(!is_archive_name("numbers.001"));
+        assert!(!is_archive_name("backup.7z.000"));
+    }
+
+    #[test]
+    fn later_7z_parts_resolve_to_first_volume_only() {
+        assert_eq!(
+            first_7z_volume(std::path::Path::new("backup.7z.002")),
+            std::path::PathBuf::from("backup.7z.001")
+        );
+        assert_eq!(
+            first_7z_volume(std::path::Path::new("dir/Backup.7Z.999")),
+            std::path::PathBuf::from("dir/Backup.7Z.001")
+        );
+        for path in [
+            "backup.7z.001",
+            "backup.zip.002",
+            "backup.7z",
+            "x.7z.01",
+            "x.7z.000",
+        ] {
+            assert_eq!(
+                first_7z_volume(std::path::Path::new(path)),
+                std::path::PathBuf::from(path),
+                "{path}"
+            );
+        }
     }
 
     #[test]

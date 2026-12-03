@@ -109,8 +109,7 @@ pub(crate) fn archive_stem_range(value: &str) -> std::ops::Range<usize> {
 fn path_mode_index(mode: CreatePathMode) -> usize {
     match mode {
         CreatePathMode::Relative => 0,
-        CreatePathMode::Full => 1,
-        CreatePathMode::Absolute => 2,
+        CreatePathMode::Full | CreatePathMode::Absolute => 1,
     }
 }
 
@@ -118,7 +117,6 @@ fn path_mode_by_index(index: usize) -> Option<CreatePathMode> {
     match index {
         0 => Some(CreatePathMode::Relative),
         1 => Some(CreatePathMode::Full),
-        2 => Some(CreatePathMode::Absolute),
         _ => None,
     }
 }
@@ -526,14 +524,10 @@ pub(crate) fn refresh_create_selects(
 
     set_create_select(
         &dialog.paths_select,
-        [
-            CreatePathMode::Relative,
-            CreatePathMode::Full,
-            CreatePathMode::Absolute,
-        ]
-        .into_iter()
-        .map(|mode| mode.label_ru().to_string())
-        .collect(),
+        [CreatePathMode::Relative, CreatePathMode::Full]
+            .into_iter()
+            .map(|mode| mode.label_ru().to_string())
+            .collect(),
         Some(path_mode_index(dialog.path_mode)),
         window,
         cx,
@@ -1394,7 +1388,7 @@ mod tests {
         archive_name_with_extension, archive_stem_range, block_by_index, block_size_label,
         block_size_options_values, cpus, dictionary_by_index, dictionary_options_values,
         dictionary_size_label, encryption_by_index, format_by_index, level_by_index,
-        method_by_index, order_by_index, order_options_values, path_mode_by_index,
+        method_by_index, order_by_index, order_options_values, path_mode_by_index, path_mode_index,
         strip_verbatim_path, thread_options_values, threads_by_index,
     };
     use crate::prelude::{
@@ -1429,8 +1423,8 @@ mod tests {
 
         assert_eq!(path_mode_by_index(0), Some(CreatePathMode::Relative));
         assert_eq!(path_mode_by_index(1), Some(CreatePathMode::Full));
-        assert_eq!(path_mode_by_index(2), Some(CreatePathMode::Absolute));
-        assert_eq!(path_mode_by_index(3), None);
+        assert_eq!(path_mode_by_index(2), None);
+        assert_eq!(path_mode_index(CreatePathMode::Absolute), 1);
         assert_eq!(encryption_by_index(0), EncryptionMethod::Aes256);
         assert_eq!(encryption_by_index(1), EncryptionMethod::ZipCrypto);
 
