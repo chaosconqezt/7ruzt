@@ -51,6 +51,6 @@ pub use locate::{
 };
 pub use run::{
     HashAlgorithm, HashError, HashReport, HashRequest, HashSummary, HashedFile, Progress, RunError,
-    RunOutcome, build_args as build_hash_args, hash_files,
-    parse_report as parse_hash_report, run_7z, run_7z_captured,
+    RunOutcome, build_args as build_hash_args, hash_files, parse_report as parse_hash_report,
+    run_7z, run_7z_captured,
 };

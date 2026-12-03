@@ -1024,8 +1024,8 @@ impl Panel {
 mod tests_panel {
     // Не `super::*`: он тянет макрос `test` из prelude кита, и `#[test]`
     // раскручивается сам в себя до предела рекурсии.
-    use crate::prelude::{Entry, Panel, prefix_exists, resolve_address, temp_open_dir};
     use super::json_str;
+    use crate::prelude::{Entry, Panel, prefix_exists, resolve_address, temp_open_dir};
 
     #[test]
     fn json_string_escapes_all_control_characters() {

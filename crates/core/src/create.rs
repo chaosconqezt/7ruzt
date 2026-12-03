@@ -349,9 +349,10 @@ fn destination_is_inside_source(destination: &Path, sources: &[PathBuf]) -> bool
     let Some(destination) = normalized_path(destination) else {
         return false;
     };
-    sources.iter().filter_map(|source| source.canonicalize().ok()).any(|source| {
-        destination.starts_with(source)
-    })
+    sources
+        .iter()
+        .filter_map(|source| source.canonicalize().ok())
+        .any(|source| destination.starts_with(source))
 }
 
 impl CreateRequest {
@@ -939,7 +940,10 @@ mod tests {
         let source = root.join("source");
         std::fs::create_dir_all(&source).unwrap();
         let request = CreateRequest::new(source.join("archive.7z"), vec![source.clone()]);
-        assert!(matches!(request.validate(), Err(CreateError::InvalidInput(_))));
+        assert!(matches!(
+            request.validate(),
+            Err(CreateError::InvalidInput(_))
+        ));
 
         let neighboring = CreateRequest::new(root.join("archive.7z"), vec![source]);
         assert!(neighboring.validate().is_ok());

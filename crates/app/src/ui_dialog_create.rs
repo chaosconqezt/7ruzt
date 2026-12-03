@@ -525,9 +525,9 @@ pub(crate) fn refresh_create_selects(
     set_create_select(
         &dialog.paths_select,
         [CreatePathMode::Relative, CreatePathMode::Full]
-        .into_iter()
-        .map(|mode| mode.label_ru().to_string())
-        .collect(),
+            .into_iter()
+            .map(|mode| mode.label_ru().to_string())
+            .collect(),
         Some(path_mode_index(dialog.path_mode)),
         window,
         cx,

@@ -156,10 +156,8 @@ impl TempListOutput {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "7ruzt-list-{}-{sequence}.tmp",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("7ruzt-list-{}-{sequence}.tmp", std::process::id()));
             let mut options = std::fs::OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
@@ -275,7 +273,8 @@ fn run(exe: &Path, archive: &Path, cancelled: &AtomicBool) -> Result<ListOutput,
     let status = status.map_err(ListError::Io)?;
 
     let file = std::fs::File::open(&temp_guard.0).map_err(ListError::Io)?;
-    let (props, entries) = parse_slt_reader(std::io::BufReader::new(file)).map_err(ListError::Io)?;
+    let (props, entries) =
+        parse_slt_reader(std::io::BufReader::new(file)).map_err(ListError::Io)?;
     let stdout = read_output_excerpt(&temp_guard.0).map_err(ListError::Io)?;
     Ok(ListOutput {
         status,
@@ -420,10 +419,10 @@ fn parse_slt_reader(
     let mut bytes = Vec::new();
     loop {
         bytes.clear();
-        if reader.read_until(b'\\n', &mut bytes)? == 0 {
+        if reader.read_until(b'\n', &mut bytes)? == 0 {
             break;
         }
-        if bytes.last() == Some(&b'\\n') {
+        if bytes.last() == Some(&b'\n') {
             bytes.pop();
         }
         let line = String::from_utf8_lossy(&bytes);

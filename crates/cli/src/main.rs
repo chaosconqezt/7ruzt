@@ -671,7 +671,6 @@ fn usage() {
          \x20 archiver-cli extract <архив> <куда> [--password=…] [--skip-existing|--overwrite] [--verbose]\n\
          \x20 archiver-cli create <куда.7z> <что…> [--update-existing] [--level=5] [--no-solid] [--password=…]\n\
          \x20            [--encrypt-names] [--volume=100m] [--verbose]\n\
-
          \x20 archiver-cli test <архив> [--password=…] [--verbose]\n\
          \x20 archiver-cli hash <что…> [--algo=sha256|crc32|*|…]\n\
          \n\

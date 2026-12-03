@@ -422,7 +422,9 @@ mod tests {
     fn progress_reader_propagates_read_errors() {
         let (sender, _receiver) = channel();
         assert_eq!(
-            read_progress(ReadFails, sender, false).unwrap_err().to_string(),
+            read_progress(ReadFails, sender, false)
+                .unwrap_err()
+                .to_string(),
             "read failed"
         );
     }
@@ -454,10 +456,7 @@ mod tests {
         assert_eq!(parse_progress("        ").percent, None);
         assert_eq!(parse_progress(" 16% 2 + a.bin").percent, Some(16));
         // Процент внутри имени файла не считается прогрессом.
-        assert_eq!(
-            parse_progress("+ file 50%.txt"),
-            ProgressUpdate::default()
-        );
+        assert_eq!(parse_progress("+ file 50%.txt"), ProgressUpdate::default());
     }
 
     #[test]
@@ -514,7 +513,11 @@ mod tests {
         assert!(diagnostics.is_empty());
         assert_eq!(
             receiver.try_iter().collect::<Vec<_>>(),
-            vec![Progress::Percent(0), Progress::Percent(16), Progress::Percent(32)]
+            vec![
+                Progress::Percent(0),
+                Progress::Percent(16),
+                Progress::Percent(32)
+            ]
         );
     }
 
@@ -561,7 +564,8 @@ mod tests {
             " 34%\rT warning.log\n- error.txt\nWARNING: Some files were skipped\nWarnings: 1\n";
         for capture in [false, true] {
             let (sender, _receiver) = channel();
-            let (diagnostics, stdout, _) = read_progress(stdout.as_bytes(), sender, capture).unwrap();
+            let (diagnostics, stdout, _) =
+                read_progress(stdout.as_bytes(), sender, capture).unwrap();
             let outcome = RunOutcome {
                 code: 1,
                 stderr: String::new(),

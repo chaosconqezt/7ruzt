@@ -186,10 +186,7 @@ impl ExtractStage {
         std::fs::create_dir_all(parent)?;
         loop {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!(
-                ".7ruzt-extract-{}-{sequence}",
-                std::process::id()
-            ));
+            let path = parent.join(format!(".7ruzt-extract-{}-{sequence}", std::process::id()));
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {
@@ -232,12 +229,16 @@ fn install_staged_path(
     let source_meta = match std::fs::symlink_metadata(source) {
         Ok(meta) => meta,
         Err(error) => {
-            report.errors.push((source.to_path_buf(), error.to_string()));
+            report
+                .errors
+                .push((source.to_path_buf(), error.to_string()));
             return;
         }
     };
     let Some(name) = source.file_name() else {
-        report.errors.push((source.to_path_buf(), "у объекта нет имени".to_string()));
+        report
+            .errors
+            .push((source.to_path_buf(), "у объекта нет имени".to_string()));
         return;
     };
     let target = target_dir.join(name);
@@ -256,20 +257,18 @@ fn install_staged_path(
         let entries = match std::fs::read_dir(source) {
             Ok(entries) => entries,
             Err(error) => {
-                report.errors.push((source.to_path_buf(), error.to_string()));
+                report
+                    .errors
+                    .push((source.to_path_buf(), error.to_string()));
                 return;
             }
         };
         for entry in entries {
             match entry {
-                Ok(entry) => install_staged_path(
-                    &entry.path(),
-                    &target,
-                    policy,
-                    cancelled,
-                    report,
-                ),
-                Err(error) => report.errors.push((source.to_path_buf(), error.to_string())),
+                Ok(entry) => install_staged_path(&entry.path(), &target, policy, cancelled, report),
+                Err(error) => report
+                    .errors
+                    .push((source.to_path_buf(), error.to_string())),
             }
             if report.cancelled {
                 break;
@@ -288,9 +287,12 @@ fn install_staged_path(
     );
     report.skipped += result.skipped;
     report.cancelled |= result.cancelled;
-    report
-        .errors
-        .extend(result.errors.into_iter().map(|(path, error)| (path, error.to_string())));
+    report.errors.extend(
+        result
+            .errors
+            .into_iter()
+            .map(|(path, error)| (path, error.to_string())),
+    );
 }
 
 fn commit_stage(
@@ -311,7 +313,13 @@ fn commit_stage(
     };
     let mut report = StageCommit::default();
     for source in sources {
-        install_staged_path(&source, &request.destination, policy, cancelled, &mut report);
+        install_staged_path(
+            &source,
+            &request.destination,
+            policy,
+            cancelled,
+            &mut report,
+        );
         if report.cancelled {
             break;
         }
@@ -319,21 +327,26 @@ fn commit_stage(
 
     let mut warnings = String::new();
     if report.skipped > 0 {
-        warnings.push_str(&format!("Пропущено существующих объектов: {}.", report.skipped));
+        warnings.push_str(&format!(
+            "Пропущено существующих объектов: {}.",
+            report.skipped
+        ));
     }
     for (path, error) in &report.errors {
         if !warnings.is_empty() {
             warnings.push('\n');
         }
-        warnings.push_str(&format!("Не удалось установить «{}»: {error}", path.display()));
+        warnings.push_str(&format!(
+            "Не удалось установить «{}»: {error}",
+            path.display()
+        ));
     }
     if report.cancelled {
         if !warnings.is_empty() {
             warnings.push('\n');
         }
-        warnings.push_str(
-            "Установка результатов отменена; часть файлов могла быть уже установлена.",
-        );
+        warnings
+            .push_str("Установка результатов отменена; часть файлов могла быть уже установлена.");
     }
     Ok(ExtractSummary {
         code: if !report.errors.is_empty() || report.cancelled {
