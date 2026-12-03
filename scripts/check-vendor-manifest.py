@@ -9,6 +9,14 @@ import re
 import sys
 from pathlib import Path
 
+# Вывод не должен зависеть от кодовой страницы консоли: на виндоровых
+# раннерах stdout/stderr по умолчанию cp1252, и русское сообщение (в том
+# числе итоговое «все совпало») роняет скрипт с UnicodeEncodeError вместо
+# честного кода возврата.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "vendor" / "7zip" / "manifest.json"
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
