@@ -1388,7 +1388,7 @@ mod tests {
         archive_name_with_extension, archive_stem_range, block_by_index, block_size_label,
         block_size_options_values, cpus, dictionary_by_index, dictionary_options_values,
         dictionary_size_label, encryption_by_index, format_by_index, level_by_index,
-        method_by_index, order_by_index, order_options_values, path_mode_by_index,
+        method_by_index, order_by_index, order_options_values, path_mode_by_index, path_mode_index,
         strip_verbatim_path, thread_options_values, threads_by_index,
     };
     use crate::prelude::{
