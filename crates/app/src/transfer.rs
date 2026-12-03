@@ -329,6 +329,28 @@ impl MainWindow {
             let tool = resolve_tool()?;
             let exe = tool.info.exe.clone();
             let utf8 = tool.info.version.supports_utf8_console();
+            // `7z a` first writes source basenames at archive root. For an
+            // existing archive, guard both those temporary root names and the
+            // intended destination prefix before allowing 7z to update it.
+            if request.destination.exists() {
+                let listing = list_archive(&exe, &request.destination).map_err(|error| {
+                    format!("Не удалось проверить архив перед добавлением: {error}")
+                })?;
+                if listing.incomplete {
+                    return Err("Список архива неполон; добавление отменено, чтобы не заменить существующую запись.".to_string());
+                }
+                let existing: Vec<String> = listing
+                    .entries
+                    .into_iter()
+                    .map(|entry| entry.name)
+                    .collect();
+                if let Some(collision) = archive_add_collision(&prefix, &request.sources, &existing)
+                {
+                    return Err(format!(
+                        "В архиве уже есть «{collision}»: одноимённая запись не добавлена"
+                    ));
+                }
+            }
             let (bytes, files) = scan_totals(&request.sources, &flag);
             send(JobMessage::Totals { bytes, files });
             let mut progress = |event: Progress| send(JobMessage::Progress(event));
@@ -520,7 +542,7 @@ impl MainWindow {
                 move_files: false,
             } => {
                 if let Some(collision) =
-                    archive_collision(&archive_prefix, &sources, &archive_existing)
+                    archive_add_collision(&archive_prefix, &sources, &archive_existing)
                 {
                     self.notice = Some(format!(
                         "В архиве уже есть «{collision}»: одноимённая запись не добавлена"
@@ -800,9 +822,19 @@ fn archive_collision(prefix: &str, sources: &[PathBuf], existing: &[String]) -> 
     None
 }
 
+/// Архивное добавление временно пишет все источники в корень, затем `rn`
+/// перемещает их в `prefix`. Поэтому обе группы имён должны быть свободны.
+fn archive_add_collision(prefix: &str, sources: &[PathBuf], existing: &[String]) -> Option<String> {
+    archive_collision("", sources, existing)
+        .or_else(|| archive_collision(prefix, sources, existing))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DropAction, DropError, archive_collision, resolve_drop, validate_archive_move};
+    use super::{
+        DropAction, DropError, archive_add_collision, archive_collision, resolve_drop,
+        validate_archive_move,
+    };
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -953,6 +985,28 @@ mod tests {
         assert_eq!(
             archive_collision("", &root_sources, &root_existing).as_deref(),
             Some("root.txt")
+        );
+    }
+
+    #[test]
+    fn archive_add_rejects_name_collision_in_staging_root() {
+        let sources = vec![PathBuf::from("work").join("same.txt")];
+        let existing = vec!["same.txt".to_string()];
+        // Even though docs/same.txt is free, create() would first overwrite
+        // same.txt in the archive root before the later rename into docs/.
+        assert_eq!(
+            archive_add_collision("docs", &sources, &existing).as_deref(),
+            Some("same.txt")
+        );
+    }
+
+    #[test]
+    fn archive_add_rejects_name_collision_in_target_prefix() {
+        let sources = vec![PathBuf::from("work").join("same.txt")];
+        let existing = vec!["docs/same.txt".to_string()];
+        assert_eq!(
+            archive_add_collision("docs", &sources, &existing).as_deref(),
+            Some("docs/same.txt")
         );
     }
 }
@@ -1205,7 +1259,8 @@ fn decode_address_path(address: &str) -> PathBuf {
         let mut bytes = Vec::with_capacity(raw.len());
         let mut offset = 0;
         while offset < raw.len() {
-            if raw[offset] == b'%' && offset + 2 < raw.len()
+            if raw[offset] == b'%'
+                && offset + 2 < raw.len()
                 && let (Some(high), Some(low)) =
                     (hex_digit(raw[offset + 1]), hex_digit(raw[offset + 2]))
             {
