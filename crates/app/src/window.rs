@@ -495,6 +495,7 @@ fn json_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if c <= '\u{1f}' => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }
@@ -988,11 +989,13 @@ impl Panel {
 
     pub(crate) fn address(&self) -> String {
         let mut text = self.path.display().to_string();
-        if !text.ends_with(std::path::MAIN_SEPARATOR) {
-            text.push(std::path::MAIN_SEPARATOR);
-        }
         if self.is_archive {
+            if !self.prefix.is_empty() && !text.ends_with(std::path::MAIN_SEPARATOR) {
+                text.push(std::path::MAIN_SEPARATOR);
+            }
             text.push_str(&self.prefix.replace('/', std::path::MAIN_SEPARATOR_STR));
+        } else if !text.ends_with(std::path::MAIN_SEPARATOR) {
+            text.push(std::path::MAIN_SEPARATOR);
         }
         text
     }
@@ -1022,6 +1025,28 @@ mod tests_panel {
     // Не `super::*`: он тянет макрос `test` из prelude кита, и `#[test]`
     // раскручивается сам в себя до предела рекурсии.
     use crate::prelude::{Entry, Panel, prefix_exists, resolve_address, temp_open_dir};
+    use super::json_str;
+
+    #[test]
+    fn json_string_escapes_all_control_characters() {
+        let encoded = json_str("tab\tline\nreturn\rnul\0bell\u{0007}");
+        assert_eq!(encoded, "\"tab\\tline\\nreturn\\rnul\\u0000bell\\u0007\"");
+    }
+
+    #[test]
+    fn archive_root_address_roundtrips_without_trailing_separator() {
+        let directory = temp_open_dir().unwrap();
+        let archive = directory.join("root.7z");
+        std::fs::write(&archive, b"archive").unwrap();
+        let mut panel = Panel::open(archive.clone(), None);
+        panel.is_archive = true;
+        let address = panel.address();
+        assert_eq!(address, archive.display().to_string());
+        let (path, prefix) = resolve_address(&directory, &address).unwrap();
+        assert_eq!(path, archive);
+        assert!(prefix.is_empty());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn address_roundtrip_resolves_directory() {

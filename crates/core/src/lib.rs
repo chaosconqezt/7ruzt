@@ -34,7 +34,7 @@ pub use extract::{
     build_rename_args, build_test_args, extract, move_pairs, parse_stats, rename_entries,
     test_archive,
 };
-pub use format::{can_add_to_archive_name, is_archive_name, mask_matches};
+pub use format::{can_add_to_archive_name, first_7z_volume, is_archive_name, mask_matches};
 pub use fs::{
     ConflictPolicy, DeleteSummary, NameError, TransferSummary, check_name, copy_paths, copy_to,
     create_empty_file, create_folder, delete_paths, list_dir, move_paths, move_to, rename_in,
@@ -51,6 +51,6 @@ pub use locate::{
 };
 pub use run::{
     HashAlgorithm, HashError, HashReport, HashRequest, HashSummary, HashedFile, Progress, RunError,
-    RunOutcome, build_args as build_hash_args, hash_files, item_name,
+    RunOutcome, build_args as build_hash_args, hash_files,
     parse_report as parse_hash_report, run_7z, run_7z_captured,
 };

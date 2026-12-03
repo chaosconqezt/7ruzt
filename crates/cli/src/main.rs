@@ -165,6 +165,9 @@ fn list_path(args: &[String]) -> Result<ExitCode, String> {
                 } else if other.starts_with("--") {
                     return Err(format!("неизвестный флаг: {other}"));
                 } else {
+                    if target.is_some() {
+                        return Err("для list укажи только один путь".to_string());
+                    }
                     target = Some(other.to_string());
                 }
             }
@@ -173,7 +176,11 @@ fn list_path(args: &[String]) -> Result<ExitCode, String> {
 
     let target = target.ok_or_else(|| "укажи путь: файл архива или каталог".to_string())?;
     let path = PathBuf::from(target);
+    if !path.is_dir() && sort_key == archiver_core::SortKey::Created {
+        return Err("сортировка по Created недоступна для архивов".to_string());
+    }
 
+    let mut incomplete = false;
     let mut entries = if path.is_dir() {
         list_dir(&path).map_err(|err| format!("не удалось прочитать {}: {err}", path.display()))?
     } else {
@@ -192,6 +199,10 @@ fn list_path(args: &[String]) -> Result<ExitCode, String> {
             listing.kind.as_deref().unwrap_or("?"),
             listing.entries.len()
         );
+        incomplete = listing.incomplete;
+        if !listing.warnings.trim().is_empty() {
+            eprintln!("предупреждения: {}", listing.warnings.trim());
+        }
         archiver_core::view_at(&listing.entries, "")
     };
 
@@ -208,7 +219,11 @@ fn list_path(args: &[String]) -> Result<ExitCode, String> {
         );
     }
     println!("всего: {}", entries.len());
-    Ok(ExitCode::SUCCESS)
+    Ok(if incomplete {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 fn parse_sort_key(raw: &str) -> Result<archiver_core::SortKey, String> {
@@ -224,7 +239,7 @@ fn parse_sort_key(raw: &str) -> Result<archiver_core::SortKey, String> {
     }
 }
 
-/// `extract <архив> <куда> [--password=…] [--skip-existing] [--verbose] [--cancel-after-ms=N]`
+/// `extract <архив> <куда> [--password=…] [--skip-existing|--overwrite] [--verbose] [--cancel-after-ms=N]`
 ///
 /// Печатает прогресс в stdout: проценты и, с `--verbose`, имена файлов.
 /// `--cancel-after-ms` — для проверки отмены: через N мс операция убивается.
@@ -235,7 +250,7 @@ fn extract_archive(args: &[String]) -> Result<ExitCode, String> {
     let mut archive: Option<PathBuf> = None;
     let mut destination: Option<PathBuf> = None;
     let mut password: Option<String> = None;
-    let mut skip_existing = false;
+    let mut overwrite_existing = false;
     let mut verbose = false;
     let mut cancel_after_ms: Option<u64> = None;
 
@@ -245,7 +260,9 @@ fn extract_archive(args: &[String]) -> Result<ExitCode, String> {
         } else if let Some(value) = arg.strip_prefix("--cancel-after-ms=") {
             cancel_after_ms = Some(value.parse().map_err(|_| "плохое число мс")?);
         } else if arg == "--skip-existing" {
-            skip_existing = true;
+            overwrite_existing = false;
+        } else if arg == "--overwrite" {
+            overwrite_existing = true;
         } else if arg == "--verbose" {
             verbose = true;
         } else if arg.starts_with("--") {
@@ -272,9 +289,11 @@ fn extract_archive(args: &[String]) -> Result<ExitCode, String> {
 
     let mut request = archiver_core::ExtractRequest::new(&archive, &destination);
     request.password = password;
-    if skip_existing {
-        request.overwrite = archiver_core::Overwrite::Skip;
-    }
+    request.overwrite = if overwrite_existing {
+        archiver_core::Overwrite::All
+    } else {
+        archiver_core::Overwrite::Skip
+    };
 
     let cancelled = Arc::new(AtomicBool::new(false));
     if let Some(ms) = cancel_after_ms {
@@ -327,7 +346,11 @@ fn extract_archive(args: &[String]) -> Result<ExitCode, String> {
             if !summary.warnings.trim().is_empty() {
                 println!("предупреждения: {}", summary.warnings.trim());
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(if summary.code == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
         }
         Err(err) => {
             eprintln!("не удалось: {err}");
@@ -348,6 +371,7 @@ fn create_archive(args: &[String]) -> Result<ExitCode, String> {
     let mut password: Option<String> = None;
     let mut encrypt_names = false;
     let mut volume: Option<String> = None;
+    let mut update_existing = false;
     let mut verbose = false;
 
     for arg in args {
@@ -367,6 +391,8 @@ fn create_archive(args: &[String]) -> Result<ExitCode, String> {
             block_size = archiver_core::BlockSize::Off;
         } else if arg == "--encrypt-names" {
             encrypt_names = true;
+        } else if arg == "--update-existing" {
+            update_existing = true;
         } else if arg == "--verbose" {
             verbose = true;
         } else if arg.starts_with("--") {
@@ -381,6 +407,12 @@ fn create_archive(args: &[String]) -> Result<ExitCode, String> {
     let destination = destination.ok_or_else(|| "укажи, куда создавать архив".to_string())?;
     if sources.is_empty() {
         return Err("укажи хотя бы один файл или каталог".to_string());
+    }
+    if destination.exists() && !update_existing {
+        return Err(format!(
+            "архив уже существует: {}; для намеренного обновления добавь --update-existing",
+            destination.display()
+        ));
     }
 
     let locator = Locator::for_current_exe().map_err(|err| err.to_string())?;
@@ -443,7 +475,11 @@ fn create_archive(args: &[String]) -> Result<ExitCode, String> {
             if !summary.warnings.trim().is_empty() {
                 println!("предупреждения: {}", summary.warnings.trim());
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(if summary.code == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
         }
         Err(err) => {
             eprintln!("не удалось: {err}");
@@ -614,10 +650,15 @@ fn hash_paths(args: &[String]) -> Result<ExitCode, String> {
     .map_err(|err| err.to_string())?;
 
     print!("{}", summary.report.to_text());
-    if !summary.warnings.trim().is_empty() {
+    let incomplete = !summary.warnings.trim().is_empty();
+    if incomplete {
         println!("предупреждения: {}", summary.warnings.trim());
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(if incomplete {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 fn usage() {
@@ -627,9 +668,10 @@ fn usage() {
          Использование:\n\
          \x20 archiver-cli tool-info [--exe-dir <папка>]\n\
          \x20 archiver-cli list <каталог|архив> [--sort=…] [--desc]\n\
-         \x20 archiver-cli extract <архив> <куда> [--password=…] [--skip-existing] [--verbose]\n\
-         \x20 archiver-cli create <куда.7z> <что…> [--level=5] [--no-solid] [--password=…]\n\
+         \x20 archiver-cli extract <архив> <куда> [--password=…] [--skip-existing|--overwrite] [--verbose]\n\
+         \x20 archiver-cli create <куда.7z> <что…> [--update-existing] [--level=5] [--no-solid] [--password=…]\n\
          \x20            [--encrypt-names] [--volume=100m] [--verbose]\n\
+
          \x20 archiver-cli test <архив> [--password=…] [--verbose]\n\
          \x20 archiver-cli hash <что…> [--algo=sha256|crc32|*|…]\n\
          \n\

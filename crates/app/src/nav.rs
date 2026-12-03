@@ -154,7 +154,12 @@ impl MainWindow {
         panel.error = None;
         panel.clear_selection();
         panel.clear_entries();
-        panel.is_archive = !path.is_dir();
+        // Не вызываем `is_dir()` на UI-потоке: сетевой диск может зависнуть.
+        // Временная догадка по расширению заменится фактическим типом из read_panel.
+        panel.is_archive = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(is_archive_name);
         cx.spawn(async move |this, cx| {
             let (result, elapsed) = cx
                 .background_executor()

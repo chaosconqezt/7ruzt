@@ -59,6 +59,9 @@ fn main() {
     // в новых). Фиксированный nth(3) на новой раскладке попадает в `build`,
     // и 7zz уезжает в target/<triple>/release/build/ вместо .../release/.
     let Some(dest_dir) = profile_dir(&out_dir) else {
+        println!(
+            "cargo:warning=не удалось определить папку профиля сборки из OUT_DIR={out_dir}; вендоренный 7-Zip не будет скопирован"
+        );
         return;
     };
 

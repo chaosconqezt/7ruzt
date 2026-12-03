@@ -68,7 +68,8 @@ pub enum CreatePathMode {
     Relative,
     /// `-spf2`: полный путь без буквы диска.
     Full,
-    /// `-spf`: полный путь вместе с буквой диска.
+    /// Устаревший API-вариант: как `Full`, абсолютные пути не создаём, чтобы
+    /// полученный архив оставался безопасно открываемым.
     Absolute,
 }
 
@@ -77,7 +78,7 @@ impl CreatePathMode {
         match self {
             Self::Relative => "Относительные пути",
             Self::Full => "Полные пути",
-            Self::Absolute => "Абсолютные пути",
+            Self::Absolute => "Полные пути",
         }
     }
 }
@@ -323,6 +324,36 @@ pub struct CreateRequest {
     pub params: Option<String>,
 }
 
+fn normalized_path(path: &Path) -> Option<PathBuf> {
+    let absolute = std::path::absolute(path).ok()?;
+    let mut existing = absolute.as_path();
+    let mut suffix = Vec::new();
+    let canonical = loop {
+        match existing.canonicalize() {
+            Ok(path) => break path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                suffix.push(existing.file_name()?.to_os_string());
+                existing = existing.parent()?;
+            }
+            Err(_) => return None,
+        }
+    };
+    let mut normalized = canonical;
+    for component in suffix.into_iter().rev() {
+        normalized.push(component);
+    }
+    Some(normalized)
+}
+
+fn destination_is_inside_source(destination: &Path, sources: &[PathBuf]) -> bool {
+    let Some(destination) = normalized_path(destination) else {
+        return false;
+    };
+    sources.iter().filter_map(|source| source.canonicalize().ok()).any(|source| {
+        destination.starts_with(source)
+    })
+}
+
 impl CreateRequest {
     pub fn new(destination: impl Into<PathBuf>, sources: Vec<PathBuf>) -> Self {
         let destination = destination.into();
@@ -348,6 +379,12 @@ impl CreateRequest {
     }
 
     pub fn validate(&self) -> Result<(), CreateError> {
+        if destination_is_inside_source(&self.destination, &self.sources) {
+            return Err(CreateError::InvalidInput(
+                "Архив назначения находится внутри упаковываемого источника; это может вложить архив в самого себя. Выберите другой путь."
+                    .to_string(),
+            ));
+        }
         if self.password.is_some() && !self.format.supports_encryption() {
             return Err(CreateError::InvalidInput(format!(
                 "Формат {} не поддерживает шифрование.",
@@ -504,7 +541,10 @@ pub fn build_args(request: &CreateRequest, utf8_console: bool) -> Vec<OsString> 
     match request.path_mode {
         CreatePathMode::Relative => {}
         CreatePathMode::Full => args.push("-spf2".into()),
-        CreatePathMode::Absolute => args.push("-spf".into()),
+        // `-spf` сохраняет ведущий корень/диск, из-за чего наша защита
+        // traversal отвергает созданные записи. Legacy Absolute безопасно
+        // сводим к `-spf2`, который оставляет относительный путь.
+        CreatePathMode::Absolute => args.push("-spf2".into()),
     }
     if request.compress_open {
         args.push("-ssw".into());
@@ -887,6 +927,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn create_rejects_destination_inside_source_directory() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
+        let root = std::env::temp_dir().join(format!(
+            "archiver-create-self-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let request = CreateRequest::new(source.join("archive.7z"), vec![source.clone()]);
+        assert!(matches!(request.validate(), Err(CreateError::InvalidInput(_))));
+
+        let neighboring = CreateRequest::new(root.join("archive.7z"), vec![source]);
+        assert!(neighboring.validate().is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn header_encryption_requires_nonempty_password() {
         for password in [None, Some(String::new())] {
             let mut request = CreateRequest::new("out.7z", vec![PathBuf::from("a.bin")]);
@@ -1168,7 +1228,8 @@ mod tests {
         request.compress_open = true;
 
         let args = arg_text(build_args(&request, true));
-        assert!(args.contains(&"-spf".to_string()));
+        assert!(args.contains(&"-spf2".to_string()));
+        assert!(!args.contains(&"-spf".to_string()));
         assert!(args.contains(&"-ssw".to_string()));
 
         request.path_mode = CreatePathMode::Full;

@@ -1,7 +1,7 @@
 //! Разбор `7z l -slt` — единственный способ узнать содержимое архива без своего парсера 7z.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{BufRead as _, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +9,7 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use crate::entry::{Entry, trim_seconds};
+use crate::format::first_7z_volume;
 use crate::run::RunError;
 
 /// Результат листинга архива.
@@ -85,10 +86,10 @@ pub fn list_archive_cancellable(
 ) -> Result<Listing, ListError> {
     let output = run(exe, archive, cancelled)?;
     if !output.status.success() {
-        // Код 1 — предупреждения, а не отказ: листинг повреждённого архива
-        // может быть частичным, но уже распарсенным — не выбрасываем его.
+        // Код 1 — предупреждения, а не отказ: частично разобранный листинг
+        // можно показать, но явно пометить как неполный.
         if output.status.code() == Some(1)
-            && let Ok(mut listing) = parse_archive_output(archive, &output.stdout)
+            && let Ok(mut listing) = listing_from_parts(archive, output.props, output.entries)
         {
             listing.incomplete = true;
             listing.warnings = combined_warnings(&output.stdout, &output.stderr);
@@ -101,7 +102,7 @@ pub fn list_archive_cancellable(
         });
     }
 
-    parse_archive_output(archive, &output.stdout)
+    listing_from_parts(archive, output.props, output.entries)
 }
 
 /// stdout и stderr без повторов: при фатальной ошибке объяснение бывает
@@ -139,11 +140,49 @@ fn combined_warnings(stdout: &[u8], stderr: &[u8]) -> String {
     lines.join("\n")
 }
 
-fn run(
-    exe: &Path,
-    archive: &Path,
-    cancelled: &AtomicBool,
-) -> Result<std::process::Output, ListError> {
+struct ListOutput {
+    status: std::process::ExitStatus,
+    props: Vec<(String, String)>,
+    entries: Vec<Entry>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+struct TempListOutput(PathBuf);
+
+impl TempListOutput {
+    fn new() -> std::io::Result<(Self, std::fs::File)> {
+        use std::sync::atomic::AtomicU64;
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "7ruzt-list-{}-{sequence}.tmp",
+                std::process::id()
+            ));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(file) => return Ok((Self(path), file)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for TempListOutput {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn run(exe: &Path, archive: &Path, cancelled: &AtomicBool) -> Result<ListOutput, ListError> {
     if cancelled.load(Ordering::Relaxed) {
         return Err(ListError::Cancelled);
     }
@@ -151,7 +190,7 @@ fn run(
     let mut command = Command::new(exe);
     command.arg("l").arg("-slt").arg("-bd").arg("-sccUTF-8");
     // `--` обязателен: путь может начинаться с дефиса и быть принят за ключ.
-    command.arg("--").arg(archive);
+    command.arg("--").arg(first_7z_volume(archive));
 
     #[cfg(windows)]
     {
@@ -166,6 +205,8 @@ fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    let temp = TempListOutput::new().map_err(ListError::Io)?;
+    let (temp_guard, output_file) = temp;
     let mut child = command.spawn().map_err(|source| ListError::Spawn {
         exe: exe.to_path_buf(),
         source,
@@ -173,22 +214,23 @@ fn run(
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
+    let reader = std::thread::spawn(move || -> std::io::Result<()> {
         if let Some(mut stdout) = stdout {
-            let _ = stdout.read_to_end(&mut bytes);
+            let mut output_file = output_file;
+            std::io::copy(&mut stdout, &mut output_file)?;
         }
-        bytes
+        Ok(())
     });
-    let error_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stderr) = stderr {
-            let _ = stderr.read_to_end(&mut bytes);
+    let error_reader = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        match stderr {
+            Some(stderr) => read_limited(stderr, 128 * 1024),
+            None => Ok(Vec::new()),
         }
-        bytes
     });
 
     let mut was_cancelled = false;
+    let mut wait_error = None;
+    let mut wait_status = None;
     loop {
         if cancelled.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -198,43 +240,102 @@ fn run(
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(err) => {
-                // Не оставляем процесс без присмотра, если waitpid отказал.
+            Err(error) => {
                 let _ = child.kill();
-                let _ = child.wait();
-                return Err(ListError::Io(err));
+                wait_status = Some(child.wait());
+                wait_error = Some(error);
+                break;
             }
         }
     }
 
-    let status = child.wait().map_err(ListError::Io)?;
-    let stdout = reader.join().unwrap_or_default();
-    let stderr = error_reader.join().unwrap_or_default();
+    let status = wait_status.unwrap_or_else(|| child.wait());
+    reader
+        .join()
+        .map_err(|_| {
+            ListError::Io(std::io::Error::other(
+                "поток чтения stdout завершился паникой",
+            ))
+        })?
+        .map_err(ListError::Io)?;
+    let stderr = error_reader
+        .join()
+        .map_err(|_| {
+            ListError::Io(std::io::Error::other(
+                "поток чтения stderr завершился паникой",
+            ))
+        })?
+        .map_err(ListError::Io)?;
     if was_cancelled {
         return Err(ListError::Cancelled);
     }
+    if let Some(error) = wait_error {
+        return Err(ListError::Io(error));
+    }
+    let status = status.map_err(ListError::Io)?;
 
-    Ok(std::process::Output {
+    let file = std::fs::File::open(&temp_guard.0).map_err(ListError::Io)?;
+    let (props, entries) = parse_slt_reader(std::io::BufReader::new(file)).map_err(ListError::Io)?;
+    let stdout = read_output_excerpt(&temp_guard.0).map_err(ListError::Io)?;
+    Ok(ListOutput {
         status,
+        props,
+        entries,
         stdout,
         stderr,
     })
 }
 
+fn read_limited(mut reader: impl Read, limit: usize) -> std::io::Result<Vec<u8>> {
+    let mut output = Vec::with_capacity(limit.min(8192));
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = reader.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        let remaining = limit.saturating_sub(output.len());
+        output.extend_from_slice(&chunk[..read.min(remaining)]);
+    }
+    Ok(output)
+}
+
+fn read_output_excerpt(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Seek as _, SeekFrom};
+    const LIMIT: u64 = 32 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    let prefix_len = length.min(LIMIT) as usize;
+    let mut excerpt = vec![0; prefix_len];
+    file.read_exact(&mut excerpt)?;
+    if length > LIMIT {
+        file.seek(SeekFrom::End(-(LIMIT as i64)))?;
+        excerpt.extend_from_slice(b"\n... output truncated ...\n");
+        excerpt.extend(read_limited(&mut file, LIMIT as usize)?);
+    }
+    Ok(excerpt)
+}
+
 fn parse_archive_output(archive: &Path, raw: &[u8]) -> Result<Listing, ListError> {
     let text = String::from_utf8_lossy(raw);
     let (props, entries) = parse_slt(&text);
+    listing_from_parts(archive, props, entries)
+}
 
+fn listing_from_parts(
+    archive: &Path,
+    props: Vec<(String, String)>,
+    entries: Vec<Entry>,
+) -> Result<Listing, ListError> {
     if entries.is_empty() && props.is_empty() {
         return Err(ListError::Empty);
     }
-
     Ok(Listing {
         archive: archive.to_path_buf(),
         kind: props
             .iter()
-            .find(|(k, _)| k == "Type")
-            .map(|(_, v)| v.clone()),
+            .find(|(key, _)| key == "Type")
+            .map(|(_, value)| value.clone()),
         encrypted: entries.iter().any(|entry| entry.encrypted),
         // Отдаём плоский перечень как есть: какой уровень показать, решает вызывающий
         // через `archive::view_at`.
@@ -244,59 +345,33 @@ fn parse_archive_output(archive: &Path, raw: &[u8]) -> Result<Listing, ListError
     })
 }
 
-/// Разбирает `-slt` на два куска: свойства архива и записи.
-///
-/// Формат: блоки `Ключ = Значение` через пустую строку, секция записей отделена
-pub fn parse_slt(text: &str) -> (Vec<(String, String)>, Vec<Entry>) {
-    let mut props: Option<Vec<(String, String)>> = None;
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut current: Vec<(String, String)> = Vec::new();
-    let mut in_entries = false;
+/// Инкрементальный разбор `-slt`: в памяти остаются записи, но не весь текст
+/// вывода `7z` целиком.
+#[derive(Default)]
+struct SltParser {
+    props: Option<Vec<(String, String)>>,
+    entries: Vec<Entry>,
+    current: Vec<(String, String)>,
+    in_entries: bool,
+}
 
-    // Блок превращается в запись сразу, а не копится в `Vec<Block>`: на
-    // большом архиве это лишняя полная копия всех ключей и значений.
-    fn flush(
-        current: &mut Vec<(String, String)>,
-        in_entries: bool,
-        props: &mut Option<Vec<(String, String)>>,
-        entries: &mut Vec<Entry>,
-    ) {
-        if current.is_empty() {
-            return;
-        }
-        let block = std::mem::take(current);
-        if in_entries {
-            if let Some(entry) = entry_from_block(&block) {
-                entries.push(entry);
-            }
-        } else if props.is_none() {
-            *props = Some(block);
-        }
-    }
-
-    for line in text.lines() {
+impl SltParser {
+    fn push_line(&mut self, line: &str) {
         // Только \r от CRLF: пробелы по краям могут быть частью имени файла.
         let line = line.trim_end_matches('\r');
-
-        // Маркер секции записей встречается один раз, до записей. Внутри секции
-        // файл с именем «----------» — законное имя, а не маркер.
-        if !in_entries && line.trim_end().starts_with("----------") {
-            flush(&mut current, in_entries, &mut props, &mut entries);
-            in_entries = true;
-            continue;
+        if !self.in_entries && line.trim_end().starts_with("----------") {
+            self.flush();
+            self.in_entries = true;
+            return;
         }
-
         if line.is_empty() {
-            flush(&mut current, in_entries, &mut props, &mut entries);
-            continue;
+            self.flush();
+            return;
         }
-
         match split_key(line) {
-            Some((key, value)) => current.push((key.to_string(), value.to_string())),
-            // Не похоже на пару «Ключ = Значение» — значит это продолжение
-            // предыдущего значения: 7-Zip печатает имена с переводами строк как есть.
+            Some((key, value)) => self.current.push((key.to_string(), value.to_string())),
             None => {
-                if let Some((_, value)) = current.last_mut() {
+                if let Some((_, value)) = self.current.last_mut() {
                     value.push('\n');
                     value.push_str(line);
                 }
@@ -304,11 +379,57 @@ pub fn parse_slt(text: &str) -> (Vec<(String, String)>, Vec<Entry>) {
         }
     }
 
-    if !in_entries {
-        return (Vec::new(), Vec::new());
+    fn flush(&mut self) {
+        if self.current.is_empty() {
+            return;
+        }
+        let block = std::mem::take(&mut self.current);
+        if self.in_entries {
+            if let Some(entry) = entry_from_block(&block) {
+                self.entries.push(entry);
+            }
+        } else if self.props.is_none() {
+            self.props = Some(block);
+        }
     }
-    flush(&mut current, in_entries, &mut props, &mut entries);
-    (props.unwrap_or_default(), entries)
+
+    fn finish(mut self) -> (Vec<(String, String)>, Vec<Entry>) {
+        if !self.in_entries {
+            return (Vec::new(), Vec::new());
+        }
+        self.flush();
+        (self.props.unwrap_or_default(), self.entries)
+    }
+}
+
+/// Разбирает `-slt` на свойства архива и записи.
+///
+/// Формат: блоки `Ключ = Значение` через пустую строку, секция записей отделена.
+pub fn parse_slt(text: &str) -> (Vec<(String, String)>, Vec<Entry>) {
+    let mut parser = SltParser::default();
+    for line in text.lines() {
+        parser.push_line(line);
+    }
+    parser.finish()
+}
+
+fn parse_slt_reader(
+    mut reader: impl std::io::BufRead,
+) -> std::io::Result<(Vec<(String, String)>, Vec<Entry>)> {
+    let mut parser = SltParser::default();
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if reader.read_until(b'\\n', &mut bytes)? == 0 {
+            break;
+        }
+        if bytes.last() == Some(&b'\\n') {
+            bytes.pop();
+        }
+        let line = String::from_utf8_lossy(&bytes);
+        parser.push_line(&line);
+    }
+    Ok(parser.finish())
 }
 
 /// Делит строку на пару «Ключ = Значение» по разделителю `" = "`.
@@ -442,6 +563,13 @@ Attributes = A_ -rw-r--r--
 CRC = DEADBEEF
 Folder = -
 ";
+
+    #[test]
+    fn streaming_parser_matches_string_parser() {
+        let from_text = parse_slt(SAMPLE);
+        let from_reader = parse_slt_reader(std::io::Cursor::new(SAMPLE.as_bytes())).unwrap();
+        assert_eq!(from_reader, from_text);
+    }
 
     #[test]
     fn parses_props_and_entries() {

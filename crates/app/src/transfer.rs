@@ -98,7 +98,8 @@ fn validate_archive_move(destination: &Path, sources: &[PathBuf]) -> Result<(), 
             .map_err(|error| format!("Не удалось проверить исходный путь: {}", fs_error(&error)))?;
         if destination.starts_with(&source) {
             return Err(
-                "Нельзя переместить папку в архив внутри неё или архив в самого себя".to_string(),
+                "Нельзя добавлять каталог, содержащий целевой архив, или сам архив в самого себя"
+                    .to_string(),
             );
         }
     }
@@ -284,7 +285,7 @@ impl MainWindow {
             return;
         }
 
-        if move_files && let Err(error) = validate_archive_move(&archive_path, &sources) {
+        if let Err(error) = validate_archive_move(&archive_path, &sources) {
             self.notice = Some(error);
             return;
         }
@@ -515,7 +516,7 @@ impl MainWindow {
                     archive_collision(&archive_prefix, &sources, &archive_existing)
                 {
                     self.notice = Some(format!(
-                        "В папке уже есть «{collision}»: добавление в подпапку не перезаписывает"
+                        "В архиве уже есть «{collision}»: одноимённая запись не добавлена"
                     ));
                     return;
                 }
@@ -768,19 +769,20 @@ fn archive_name_writable(path: &Path) -> bool {
         .is_some_and(can_add_to_archive_name)
 }
 
-/// Первое совпадение имени в целевой папке архива. `rn` не перезаписывает
-/// существующую запись, а создаёт вторую с тем же путём — лучше не доводить.
+/// Первое совпадение имени в целевой папке архива. `7z a` может молча
+/// заменить запись с тем же путём, поэтому проверяем корень и подпапки.
 fn archive_collision(prefix: &str, sources: &[PathBuf], existing: &[String]) -> Option<String> {
     let prefix = prefix.trim_matches('/');
-    if prefix.is_empty() {
-        return None;
-    }
     for source in sources {
         let Some(name) = source.file_name() else {
             continue;
         };
         let name = name.to_string_lossy();
-        let target = format!("{prefix}/{name}");
+        let target = if prefix.is_empty() {
+            name.into_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
         if existing
             .iter()
             .any(|entry| entry == &target || entry.starts_with(&format!("{target}/")))
@@ -938,6 +940,13 @@ mod tests {
         );
         assert!(archive_collision("docs/img/", &sources, &existing).is_none());
         assert!(archive_collision("", &sources, &existing).is_none());
+
+        let root_sources = vec![PathBuf::from("work").join("root.txt")];
+        let root_existing = vec!["root.txt".to_string()];
+        assert_eq!(
+            archive_collision("", &root_sources, &root_existing).as_deref(),
+            Some("root.txt")
+        );
     }
 }
 // ── fsutil ──
@@ -1370,14 +1379,41 @@ pub(crate) fn temp_open_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Можно ли безопасно извлечь запись архива с таким именем.
+/// Можно ли безопасно передать путь записи архиву.
 ///
-/// Имя записи приходит из чужого файла: `../`, абсолютные пути и имена вроде
-/// `CON` не должны уводить запись за пределы временной папки. Каждый компонент
-/// проверяем как обычное имя файла (`check_name` отвергает разделители, `..`,
-/// зарезервированные имена и прочее, что Windows не переживёт).
+/// Запрещаем traversal/абсолютные пути на всех ОС и символы wildcard, иначе
+/// 7z может раскрыть выбранную запись как маску. Ограничения файловой системы
+/// Windows применяем только при извлечении на Windows: POSIX-имена с `:`, `?`
+/// или конечной точкой допустимы на Unix.
 pub(crate) fn entry_path_is_safe(name: &str) -> bool {
-    !name.is_empty() && name.split('/').all(|part| check_name(part).is_ok())
+    if name.is_empty() || name.starts_with('/') || name.contains('\\') {
+        return false;
+    }
+    let mut components: Vec<&str> = name.split('/').collect();
+    if components.last() == Some(&"") {
+        components.pop();
+    }
+    if components.is_empty()
+        || components.iter().any(|part| {
+            part.is_empty()
+                || *part == "."
+                || *part == ".."
+                || part.chars().any(|ch| matches!(ch, '*' | '?' | '[' | ']'))
+        })
+    {
+        return false;
+    }
+    if components[0].len() == 2
+        && components[0].as_bytes()[0].is_ascii_alphabetic()
+        && components[0].as_bytes()[1] == b':'
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    if !components.iter().all(|part| check_name(part).is_ok()) {
+        return false;
+    }
+    true
 }
 
 /// Имя объекта для сообщений: без пути, но с запасным вариантом.
@@ -1499,8 +1535,23 @@ mod tests_fsutil {
         assert!(!entry_path_is_safe("/evil.txt"));
         assert!(!entry_path_is_safe("docs\\evil.txt"));
         assert!(!entry_path_is_safe("docs/./evil.txt"));
-        assert!(!entry_path_is_safe("CON"));
+        assert!(!entry_path_is_safe("a?.txt"));
+        assert!(!entry_path_is_safe("star*.log"));
+        assert!(!entry_path_is_safe("docs/[a-z].txt"));
+        assert!(!entry_path_is_safe("docs//empty.txt"));
         assert!(!entry_path_is_safe(""));
+        #[cfg(unix)]
+        {
+            assert!(entry_path_is_safe("colon:name.txt"));
+            assert!(entry_path_is_safe("trail."));
+            assert!(entry_path_is_safe("CON"));
+        }
+        #[cfg(windows)]
+        {
+            assert!(!entry_path_is_safe("colon:name.txt"));
+            assert!(!entry_path_is_safe("trail."));
+            assert!(!entry_path_is_safe("CON"));
+        }
     }
 
     #[test]
