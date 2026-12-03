@@ -187,6 +187,9 @@ impl ExtractStage {
         loop {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!(".7ruzt-extract-{}-{sequence}", std::process::id()));
+            // `mut` нужен только на unix: там `mode()` берёт &mut self;
+            // на Windows блок с cfg не компилируется, и мьют был бы лишним.
+            #[allow(unused_mut)]
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {
