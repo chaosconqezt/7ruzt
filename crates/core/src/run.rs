@@ -257,7 +257,7 @@ fn read_progress(
         output.push_str(&String::from_utf8_lossy(&token));
         output.push('\n');
     }
-    (diagnostics, output, no_files)
+    Ok((diagnostics, output, no_files))
 }
 
 fn flush_token(
@@ -307,6 +307,18 @@ struct ProgressUpdate {
 fn parse_progress(token: &str) -> ProgressUpdate {
     let text = token.trim();
     if text.is_empty() {
+        return ProgressUpdate::default();
+    }
+
+    // Строки списка файлов (`+ путь`, `- путь`, `U путь`, `T путь`) — не
+    // прогресс: процент внутри имени файла (`+ file 50%.txt`) учитывать
+    // нельзя. Старый парсер отсекал их через `item_name`; после удаления
+    // функции эта проверка потерялась.
+    if text.starts_with("+ ")
+        || text.starts_with("- ")
+        || text.starts_with("U ")
+        || text.starts_with("T ")
+    {
         return ProgressUpdate::default();
     }
 

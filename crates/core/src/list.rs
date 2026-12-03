@@ -1,7 +1,7 @@
 //! Разбор `7z l -slt` — единственный способ узнать содержимое архива без своего парсера 7z.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead as _, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -315,6 +315,9 @@ fn read_output_excerpt(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(excerpt)
 }
 
+/// Полнотекстовый разбор — только для тестов: боевой путь идёт через
+/// [`parse_slt_reader`], который не держит весь вывод `7z` в памяти.
+#[cfg(test)]
 fn parse_archive_output(archive: &Path, raw: &[u8]) -> Result<Listing, ListError> {
     let text = String::from_utf8_lossy(raw);
     let (props, entries) = parse_slt(&text);
@@ -401,10 +404,13 @@ impl SltParser {
     }
 }
 
+/// Результат разбора `-slt`: свойства архива и записи.
+type SltParts = (Vec<(String, String)>, Vec<Entry>);
+
 /// Разбирает `-slt` на свойства архива и записи.
 ///
 /// Формат: блоки `Ключ = Значение` через пустую строку, секция записей отделена.
-pub fn parse_slt(text: &str) -> (Vec<(String, String)>, Vec<Entry>) {
+pub fn parse_slt(text: &str) -> SltParts {
     let mut parser = SltParser::default();
     for line in text.lines() {
         parser.push_line(line);
@@ -412,9 +418,7 @@ pub fn parse_slt(text: &str) -> (Vec<(String, String)>, Vec<Entry>) {
     parser.finish()
 }
 
-fn parse_slt_reader(
-    mut reader: impl std::io::BufRead,
-) -> std::io::Result<(Vec<(String, String)>, Vec<Entry>)> {
+fn parse_slt_reader(mut reader: impl std::io::BufRead) -> std::io::Result<SltParts> {
     let mut parser = SltParser::default();
     let mut bytes = Vec::new();
     loop {
