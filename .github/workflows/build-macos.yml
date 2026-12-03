@@ -68,6 +68,14 @@ jobs:
       # cargo кладёт dev-сборку в target/<target>/debug, а release — в .../release.
       # Дальше по воркфлоу путь берётся из этого вывода, чтобы профиль менялся
       # в одном месте — в PROFILE выше.
+      - name: Тесты — диагностика
+        if: failure()
+        run: |
+          cargo test --workspace --locked > test.log 2>&1 || true
+          sed 's/\x1b\[[0-9;]*m//g' test.log \
+            | grep -E '^(---- |thread .*panicked|assertion|  left:| right:|test result:|error(\[|:))|^    [a-z0-9_:]+$' \
+            | head -150 | sed 's/^/::error::/' || true
+
       - name: Каталог профиля
         id: profile
         run: |
