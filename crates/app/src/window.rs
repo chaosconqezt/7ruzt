@@ -1035,9 +1035,7 @@ mod tests_panel {
     // Не `super::*`: он тянет макрос `test` из prelude кита, и `#[test]`
     // раскручивается сам в себя до предела рекурсии.
     use super::json_str;
-    use crate::prelude::{
-        Entry, Panel, encode_address_path, prefix_exists, resolve_address, temp_open_dir,
-    };
+    use crate::prelude::{Entry, Panel, prefix_exists, resolve_address, temp_open_dir};
 
     #[test]
     fn json_string_escapes_all_control_characters() {
@@ -1063,6 +1061,9 @@ mod tests_panel {
     #[cfg(unix)]
     #[test]
     fn address_roundtrips_non_utf8_path_bytes() {
+        // Импорт здесь, а не в общем списке: тест unix-only, и на Windows
+        // импорт был бы неиспользован (unused_imports при -D warnings).
+        use crate::prelude::encode_address_path;
         use std::os::unix::ffi::OsStringExt as _;
 
         let directory = temp_open_dir().unwrap();
