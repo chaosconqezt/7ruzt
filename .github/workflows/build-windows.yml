@@ -38,6 +38,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Clippy — диагностика
+        if: failure()
+        shell: bash
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings > clippy.log 2>&1 || true
+          grep -E '^(error|warning)(\[|:)|^[0-9]+ \||^[0-9]+ \| |^ *--> |could not compile|some errors|aborted' clippy.log | head -120 | sed 's/^/::error::/' || true
+          tail -25 clippy.log | sed 's/^/::warning::/' || true
+
       - name: Тесты
         run: cargo test --workspace --locked
 
