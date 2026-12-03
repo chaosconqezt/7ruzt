@@ -1728,13 +1728,24 @@ mod tests_fsutil {
         let (dir, prefix) = split_address_hint(base, "sub/na");
         assert_eq!(dir, base.join("sub"));
         assert_eq!(prefix, "na");
-        // Хвостовой разделитель — содержимое введённого каталога.
+        // Хвостовой разделитель — содержимое введённого каталога. На Windows
+        // это `\`, на Unix — `/`: обратный слэш там обычный символ имени, а
+        // «C:/base» не абсолютный, поэтому хвостовые кейсы платформенны.
+        #[cfg(windows)]
         let (dir, prefix) = split_address_hint(base, "sub\\");
+        #[cfg(not(windows))]
+        let (dir, prefix) = split_address_hint(base, "sub/");
         assert_eq!(dir, base.join("sub"));
         assert!(prefix.is_empty());
         // Абсолютный путь замещает базу.
+        #[cfg(windows)]
         let (dir, prefix) = split_address_hint(base, "D:/other/fo");
+        #[cfg(not(windows))]
+        let (dir, prefix) = split_address_hint(base, "/other/fo");
+        #[cfg(windows)]
         assert_eq!(dir, std::path::Path::new("D:/other"));
+        #[cfg(not(windows))]
+        assert_eq!(dir, std::path::Path::new("/other"));
         assert_eq!(prefix, "fo");
     }
 }

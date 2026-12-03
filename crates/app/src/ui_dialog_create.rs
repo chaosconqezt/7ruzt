@@ -1486,9 +1486,18 @@ mod tests {
             "my.backup.wim"
         );
         // Точки в каталоге не должны съедаться: расширение меняется у файла.
+        // Разделитель — платформенный: на Unix `\` обычный символ имени,
+        // поэтому виндоровый кейс живёт под cfg(windows), а ему на смену
+        // приходит unix-эквивалент.
+        #[cfg(windows)]
         assert_eq!(
             archive_name_with_extension(r"C:\a.b\7ruzt", "zip"),
             r"C:\a.b\7ruzt.zip"
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            archive_name_with_extension("a.b/7ruzt", "zip"),
+            "a.b/7ruzt.zip"
         );
     }
 
