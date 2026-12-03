@@ -1,0 +1,13 @@
+# Cargo build artifacts
+/target/
+_sandbox/
+# Editor and OS metadata
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+scratch/
+screens/
+.gitignore
+build.log
+.cargo/

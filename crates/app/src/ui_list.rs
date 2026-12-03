@@ -221,7 +221,7 @@ impl MainWindow {
                 panel_index,
                 "Создан",
                 Some(theme::COL_CREATED),
-                Some(SortKey::Created),
+                (!self.panel(panel_index).is_archive).then_some(SortKey::Created),
                 &c,
                 cx,
             ));

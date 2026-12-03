@@ -98,7 +98,8 @@ fn validate_archive_move(destination: &Path, sources: &[PathBuf]) -> Result<(), 
             .map_err(|error| format!("Не удалось проверить исходный путь: {}", fs_error(&error)))?;
         if destination.starts_with(&source) {
             return Err(
-                "Нельзя переместить папку в архив внутри неё или архив в самого себя".to_string(),
+                "Нельзя добавлять каталог, содержащий целевой архив, или сам архив в самого себя"
+                    .to_string(),
             );
         }
     }
@@ -284,7 +285,7 @@ impl MainWindow {
             return;
         }
 
-        if move_files && let Err(error) = validate_archive_move(&archive_path, &sources) {
+        if let Err(error) = validate_archive_move(&archive_path, &sources) {
             self.notice = Some(error);
             return;
         }
@@ -415,6 +416,13 @@ impl MainWindow {
         if files.is_empty() {
             return;
         }
+        if self.panels[panel_index].is_archive && self.panels[panel_index].incomplete {
+            self.notice = Some(
+                "Список архива неполон; добавление заблокировано, чтобы не заменить существующую запись. Перечитайте архив и повторите операцию."
+                    .to_string(),
+            );
+            return;
+        }
 
         let panel = self.panel(panel_index);
 
@@ -515,7 +523,7 @@ impl MainWindow {
                     archive_collision(&archive_prefix, &sources, &archive_existing)
                 {
                     self.notice = Some(format!(
-                        "В папке уже есть «{collision}»: добавление в подпапку не перезаписывает"
+                        "В архиве уже есть «{collision}»: одноимённая запись не добавлена"
                     ));
                     return;
                 }
@@ -768,19 +776,20 @@ fn archive_name_writable(path: &Path) -> bool {
         .is_some_and(can_add_to_archive_name)
 }
 
-/// Первое совпадение имени в целевой папке архива. `rn` не перезаписывает
-/// существующую запись, а создаёт вторую с тем же путём — лучше не доводить.
+/// Первое совпадение имени в целевой папке архива. `7z a` может молча
+/// заменить запись с тем же путём, поэтому проверяем корень и подпапки.
 fn archive_collision(prefix: &str, sources: &[PathBuf], existing: &[String]) -> Option<String> {
     let prefix = prefix.trim_matches('/');
-    if prefix.is_empty() {
-        return None;
-    }
     for source in sources {
         let Some(name) = source.file_name() else {
             continue;
         };
         let name = name.to_string_lossy();
-        let target = format!("{prefix}/{name}");
+        let target = if prefix.is_empty() {
+            name.into_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
         if existing
             .iter()
             .any(|entry| entry == &target || entry.starts_with(&format!("{target}/")))
@@ -938,6 +947,13 @@ mod tests {
         );
         assert!(archive_collision("docs/img/", &sources, &existing).is_none());
         assert!(archive_collision("", &sources, &existing).is_none());
+
+        let root_sources = vec![PathBuf::from("work").join("root.txt")];
+        let root_existing = vec!["root.txt".to_string()];
+        assert_eq!(
+            archive_collision("", &root_sources, &root_existing).as_deref(),
+            Some("root.txt")
+        );
     }
 }
 // ── fsutil ──
@@ -1097,6 +1113,7 @@ pub(crate) struct PanelRead {
     pub encrypted: bool,
     pub is_archive: bool,
     /// Неполный листинг: часть записей 7z прочитать не смог.
+    pub incomplete: bool,
     pub warning: Option<String>,
 }
 
@@ -1114,6 +1131,7 @@ pub(crate) fn read_panel(
             kind: None,
             encrypted: false,
             is_archive: false,
+            incomplete: false,
             warning: None,
         })
     } else {
@@ -1130,8 +1148,95 @@ pub(crate) fn read_panel(
             kind: listing.kind,
             encrypted: listing.encrypted,
             is_archive: true,
+            incomplete: listing.incomplete,
             warning,
         })
+    }
+}
+
+/// Отображает путь в адресной строке без потери не-UTF-8 байтов на Unix.
+/// `%` кодируется как `%25`, чтобы обратное преобразование было однозначным.
+pub(crate) fn encode_address_path(path: &std::path::Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        encode_address_bytes(path.as_os_str().as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        path.display().to_string()
+    }
+}
+
+#[cfg(unix)]
+fn encode_address_bytes(bytes: &[u8]) -> String {
+    let mut encoded = String::new();
+    let mut offset = 0;
+    while offset < bytes.len() {
+        match std::str::from_utf8(&bytes[offset..]) {
+            Ok(valid) => {
+                encoded.push_str(&valid.replace('%', "%25"));
+                break;
+            }
+            Err(error) => {
+                let valid_len = error.valid_up_to();
+                if valid_len > 0 {
+                    let valid = std::str::from_utf8(&bytes[offset..offset + valid_len])
+                        .expect("valid_up_to guarantees valid UTF-8");
+                    encoded.push_str(&valid.replace('%', "%25"));
+                    offset += valid_len;
+                    continue;
+                }
+                encoded.push_str(&format!("%{:02X}", bytes[offset]));
+                offset += 1;
+            }
+        }
+    }
+    encoded
+}
+
+fn decode_address_path(address: &str) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let raw = address.as_bytes();
+        let mut bytes = Vec::with_capacity(raw.len());
+        let mut offset = 0;
+        while offset < raw.len() {
+            if raw[offset] == b'%'
+                && offset + 2 < raw.len()
+                && let (Some(high), Some(low)) =
+                    (hex_digit(raw[offset + 1]), hex_digit(raw[offset + 2]))
+            {
+                bytes.push((high << 4) | low);
+                offset += 3;
+                continue;
+            }
+            let character = address[offset..]
+                .chars()
+                .next()
+                .expect("offset is within the UTF-8 string");
+            let mut buffer = [0; 4];
+            bytes.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+            offset += character.len_utf8();
+        }
+        PathBuf::from(OsString::from_vec(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(address)
+    }
+}
+
+#[cfg(unix)]
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -1145,7 +1250,7 @@ pub(crate) fn resolve_address(
     if address.is_empty() {
         return Err("Введите путь к папке или архиву".to_string());
     }
-    let requested = base.join(&address);
+    let requested = base.join(decode_address_path(&address));
     if requested.is_dir() {
         let path = requested.canonicalize().map_err(|err| fs_error(&err))?;
         return Ok((path, String::new()));
@@ -1370,14 +1475,41 @@ pub(crate) fn temp_open_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Можно ли безопасно извлечь запись архива с таким именем.
+/// Можно ли безопасно передать путь записи архиву.
 ///
-/// Имя записи приходит из чужого файла: `../`, абсолютные пути и имена вроде
-/// `CON` не должны уводить запись за пределы временной папки. Каждый компонент
-/// проверяем как обычное имя файла (`check_name` отвергает разделители, `..`,
-/// зарезервированные имена и прочее, что Windows не переживёт).
+/// Запрещаем traversal/абсолютные пути на всех ОС и символы wildcard, иначе
+/// 7z может раскрыть выбранную запись как маску. Ограничения файловой системы
+/// Windows применяем только при извлечении на Windows: POSIX-имена с `:`, `?`
+/// или конечной точкой допустимы на Unix.
 pub(crate) fn entry_path_is_safe(name: &str) -> bool {
-    !name.is_empty() && name.split('/').all(|part| check_name(part).is_ok())
+    if name.is_empty() || name.starts_with('/') || name.contains('\\') {
+        return false;
+    }
+    let mut components: Vec<&str> = name.split('/').collect();
+    if components.last() == Some(&"") {
+        components.pop();
+    }
+    if components.is_empty()
+        || components.iter().any(|part| {
+            part.is_empty()
+                || *part == "."
+                || *part == ".."
+                || part.chars().any(|ch| matches!(ch, '*' | '?' | '[' | ']'))
+        })
+    {
+        return false;
+    }
+    if components[0].len() == 2
+        && components[0].as_bytes()[0].is_ascii_alphabetic()
+        && components[0].as_bytes()[1] == b':'
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    if !components.iter().all(|part| check_name(part).is_ok()) {
+        return false;
+    }
+    true
 }
 
 /// Имя объекта для сообщений: без пути, но с запасным вариантом.
@@ -1499,8 +1631,23 @@ mod tests_fsutil {
         assert!(!entry_path_is_safe("/evil.txt"));
         assert!(!entry_path_is_safe("docs\\evil.txt"));
         assert!(!entry_path_is_safe("docs/./evil.txt"));
-        assert!(!entry_path_is_safe("CON"));
+        assert!(!entry_path_is_safe("a?.txt"));
+        assert!(!entry_path_is_safe("star*.log"));
+        assert!(!entry_path_is_safe("docs/[a-z].txt"));
+        assert!(!entry_path_is_safe("docs//empty.txt"));
         assert!(!entry_path_is_safe(""));
+        #[cfg(unix)]
+        {
+            assert!(entry_path_is_safe("colon:name.txt"));
+            assert!(entry_path_is_safe("trail."));
+            assert!(entry_path_is_safe("CON"));
+        }
+        #[cfg(windows)]
+        {
+            assert!(!entry_path_is_safe("colon:name.txt"));
+            assert!(!entry_path_is_safe("trail."));
+            assert!(!entry_path_is_safe("CON"));
+        }
     }
 
     #[test]

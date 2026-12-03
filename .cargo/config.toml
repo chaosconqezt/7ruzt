@@ -1,0 +1,4 @@
+# Shared build cache for the desktop app family.
+# The linker and sccache wrapper come from the global ~/.cargo/config.toml.
+[build]
+target-dir = "../_target"
