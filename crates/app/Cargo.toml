@@ -11,7 +11,7 @@ license.workspace = true
 gpui-kit.workspace = true
 # Общая палитра и типографика семейства — та же, что у Copirust и Total
 # Navigator. Своих цветов и гарнитур в приложении нет.
-gpui-kit-theme.workspace = true
+native-theme-gpui.workspace = true
 archiver-core = { path = "../core" }
 # Расширение → MIME для Linux-иконок: имя значка в теме freedesktop совпадает
 # с MIME (`application/pdf` → `application-pdf`). Чистый Rust, без GTK.

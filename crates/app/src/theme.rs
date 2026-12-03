@@ -1,30 +1,44 @@
 //! Тема окна в одном месте: кегль, цвета и метрики.
 //!
-//! Палитра, типографика, радиусы, focus и shadow принадлежат общему крейту
-//! `gpui-kit-theme` — тому же, что используют Copirust и Total Navigator.
-//! Здесь остаются только layout-метрики 7-Zip FM: строка списка, шапка,
-//! статус-бар, колонки.
+//! Палитра, типографика, радиусы, focus и shadow принадлежат
+//! `native-theme-gpui`: он читает оформление ОС (Windows/macOS/Linux) и
+//! ставит его в тему кита. Здесь остаются только layout-метрики 7-Zip FM:
+//! строка списка, шапка, статус-бар, колонки.
 //!
 //! **Один кегль на всё окно.** [`font_size`] — единственное число, от которого
 //! масштабируется интерфейс: от него считается `rem` (база сетки кита) и все
 //! метрики ниже. По умолчанию [`FontScale::System`] повторяет кегль ОС из
-//! `gpui-kit-theme`; «Малый/Средний/Большой» — явное ручное переопределение.
+//! `native-theme-gpui`; «Малый/Средний/Большой» — явное ручное переопределение.
 //! Исключение по договорённости — иконки: буквы в плашках и логотип в
 //! «О программе» живут в своём масштабе.
 //!
-//! Гарнитуру не выбираем: общий крейт читает системный UI-шрифт платформы
-//! (Windows/macOS/Linux) и ставит его в тему кита. Свой шрифт сюда не
-//! прибиваем — на другой ОС его просто нет.
+//! Гарнитуру не выбираем: `native-theme-gpui` читает системный UI-шрифт
+//! платформы и ставит его в тему кита. Свой шрифт сюда не прибиваем — на
+//! другой ОС его просто нет.
+//!
+//! **Геометрию контролов берём у системы.** `native-theme-gpui` знает высоты,
+//! отступы, радиусы и рамки кнопок, полей, списков, меню, тулбара и статус-
+//! бара. Наши обёртки (`control_input`, `ui_button`, `dialog_button`) и
+//! контейнеры накладывают их через [`NativeStyled`], поэтому ОС с Fluent,
+//! Breeze или Adwaita выглядит своей, а не «в среднем никак».
 //!
 //! Менять кегль надо через [`FontScale`] и [`apply`]: `Root` из gpui-component
 //! на каждой отрисовке делает `window.set_rem_size(theme.font_size)`, поэтому
 //! кегль живёт в теме, а не в окне. Подробности — в комментарии к [`init`].
 
+pub(crate) use native_theme_gpui::{geometry, variants};
+
 use crate::prelude::*;
 use crate::window::ViewMode;
+use gpui_kit::component::Size;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::Theme;
+use gpui_kit::component::button::{Button, ButtonCustomVariant};
 use gpui_kit::*;
-use gpui_kit_theme::{Overrides, ROW_HEIGHT, ThemePreference as FamilyThemePreference};
+use native_theme_gpui::native_theme::{
+    ListQuery, PartStated, ResolvedTheme, Scheme, StyleQuery, Theme as SystemTheme,
+};
+use native_theme_gpui::{ActiveNativeTheme, Mapped};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -34,7 +48,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum FontScale {
-    /// Системный кегль: его задаёт `gpui-kit-theme` из настроек ОС.
+    /// Системный кегль: его задаёт `native-theme-gpui` из настроек ОС.
     #[default]
     System,
     Small,
@@ -47,9 +61,32 @@ const MANUAL_BODY_PX: f32 = 12.0;
 /// Шаг ручных ступеней: 1 pt.
 const MANUAL_STEP_PX: f32 = 4.0 / 3.0;
 
+/// Доля `rem`, которую занимает единственный кегль интерфейса: `text_sm` кита.
+/// Отсюда `rem = кегль / TEXT_REMS`, поэтому все `px_*`/`gap_*` сетки кита
+/// масштабируются вместе с текстом.
+const TEXT_REMS: f32 = 0.875;
+
+/// Один шаг строки списка (24 px при базовом кегле): 1.75 rem.
+const ROW_HEIGHT_REMS: f32 = 1.75;
+
 /// Системный кегль в логических пикселях. Обновляется в [`apply`] из
-/// `gpui-kit-theme`, чтобы метрики окна считались от того же числа.
+/// `native-theme-gpui`, чтобы метрики окна считались от того же числа.
 static SYSTEM_FONT_PX: AtomicU32 = AtomicU32::new(MANUAL_BODY_PX.to_bits());
+
+/// Метрики списка, шапки и меню из системной темы. Как и кегль, они нужны без
+/// `Context` — в попадании мышью и в виртуализации, — поэтому лежат в атомиках,
+/// а [`apply`] обновляет их вместе с темой.
+static ROW_HEIGHT_PX: AtomicU32 = AtomicU32::new(24.0f32.to_bits());
+static HEADER_HEIGHT_PX: AtomicU32 = AtomicU32::new(28.0f32.to_bits());
+static MENU_ITEM_HEIGHT_PX: AtomicU32 = AtomicU32::new(19.0f32.to_bits());
+
+fn metric(slot: &AtomicU32) -> f32 {
+    f32::from_bits(slot.load(Ordering::Relaxed))
+}
+
+fn set_metric(slot: &AtomicU32, value: f32) {
+    slot.store(value.to_bits(), Ordering::Relaxed);
+}
 
 impl FontScale {
     /// Кегль текста в логических пикселях.
@@ -64,7 +101,7 @@ impl FontScale {
 
     /// База сетки кита (`rem`) для масштаба.
     pub(crate) fn rem(self) -> f32 {
-        self.font_px() / gpui_kit_theme::TEXT_REMS
+        self.font_px() / TEXT_REMS
     }
 
     pub(crate) const fn label(self) -> &'static str {
@@ -126,13 +163,103 @@ pub(crate) fn font_size() -> f32 {
 /// Единый размерный класс всех элементов управления из общего крейта.
 ///
 /// Кнопки, поля ввода, выпадающие списки, галочки и радио берут размер отсюда:
-/// у всех одна высота (Small = `h_6`) и один кегль (`text_sm`). Не задавай
+/// у всех одна высота и один кегль (`text_sm`). `Medium` — не «крупный»
+/// вариант, а тот единственный, чей кегль совпадает с [`font_size`]; размер
+/// конкретного контрола всё равно задаёт системная геометрия. Не задавай
 /// размер виджета на месте — иначе соседние поля в одном диалоге разъезжаются
 /// по высоте, а «мелкое» поле ещё и печатает другим кеглем.
+pub const CONTROL_SIZE: Size = Size::Medium;
+
+/// Системная геометрия контрола: высоты, отступы, радиусы, рамки и кегль из
+/// `native-theme-gpui`.
 ///
-/// `TextToken` реэкспортируется вместе с ним: `.text_body()` — единственный
-/// способ поправить шаг текста там, где компонент кита выбрал свой.
-pub use gpui_kit_theme::{CONTROL_SIZE, TextToken};
+/// Строители `geometry::*` в 0.8 принимают разрешённую тему (`ResolvedTheme`)
+/// и возвращают `Mapped<StyleRefinement>`: `Err` — тема не задала значение,
+/// тогда элемент остаётся как был. Без установленной темы — то же самое.
+pub(crate) trait NativeStyled: Styled + Sized {
+    fn native_style(self, cx: &App, style: fn(&ResolvedTheme) -> Mapped<StyleRefinement>) -> Self {
+        match cx
+            .native_theme()
+            .and_then(|theme| theme.resolved(cx))
+            .and_then(|resolved| style(resolved).ok())
+        {
+            Some(style) => self.refine_style(&style),
+            None => self,
+        }
+    }
+
+    /// То же, но с нашим единственным кеглем поверх системного: системная
+    /// геометрия задаёт высоту и отступы, а размер текста остаётся общим.
+    fn native_text(self, cx: &App, style: fn(&ResolvedTheme) -> Mapped<StyleRefinement>) -> Self {
+        self.native_style(cx, style).text_size(px(font_size()))
+    }
+}
+
+impl<T: Styled> NativeStyled for T {}
+
+/// Какие системные варианты кнопок различает приложение: плоская кнопка
+/// (адресная строка, статус-бар, меню) и кнопка тулбара (7-Zip-плашки).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeButtonKind {
+    Ghost,
+    Toolbar,
+}
+
+/// Системный вариант кнопки вместе с его состоянием покоя.
+///
+/// В 0.8 вариант и «покой» — два отдельных строителя: без
+/// `ghost_button_rest`/`toolbar_button_rest` кнопка рисует рамку наведения
+/// даже в покое. `Mapped` может не дать значение — тогда остаётся стоковый
+/// вариант кита, а не пустая кнопка.
+pub(crate) trait NativeButtonExt: Sized {
+    fn native_button(self, cx: &App, kind: NativeButtonKind) -> Self;
+}
+
+impl NativeButtonExt for Button {
+    fn native_button(self, cx: &App, kind: NativeButtonKind) -> Self {
+        let Some(resolved) = cx.native_theme().and_then(|theme| theme.resolved(cx)) else {
+            return self;
+        };
+        let (variant, rest) = match kind {
+            NativeButtonKind::Ghost => (
+                variants::ghost_button(resolved, cx),
+                geometry::ghost_button_rest_own_padding(resolved),
+            ),
+            NativeButtonKind::Toolbar => (
+                variants::toolbar_button(resolved, cx),
+                geometry::toolbar_button_rest(resolved),
+            ),
+        };
+        let Ok(variant) = variant else {
+            return self;
+        };
+        let button = self.custom(variant);
+        match rest {
+            Ok(rest) => button.refine_style(&rest),
+            Err(_) => button,
+        }
+    }
+}
+
+/// Системная рамка кнопки диалога (вариант `bordered`): `None` — тема не
+/// задала рамку наведения, и кнопка остаётся стоковой.
+pub(crate) fn bordered_button(cx: &App) -> Option<ButtonCustomVariant> {
+    cx.native_theme()
+        .and_then(|theme| theme.resolved(cx))
+        .and_then(|resolved| variants::bordered_button(resolved, cx).ok().flatten())
+}
+
+/// Текст интерфейса одним кеглем: `text_sm` кита (`0.875 rem`).
+///
+/// `.text_body()` — единственный способ поправить шаг текста там, где
+/// компонент кита выбрал свой.
+pub trait TextToken: Styled + Sized {
+    fn text_body(self) -> Self {
+        self.text_sm()
+    }
+}
+
+impl<T: Styled> TextToken for T {}
 
 /// Округление до целого пикселя: метрики ниже считаются от [`rem`], но высоты
 /// строк и шапки должны быть целыми, иначе текст садится между пикселями.
@@ -140,12 +267,11 @@ fn snap(value: f32) -> f32 {
     (value + 0.5).floor()
 }
 
-/// Высота строки списка: общий компактный ритм семейства (`ROW_HEIGHT`,
-/// 1.75 rem ≈ 24 px при базовом кегле). Как и в Copirust, это одна высота
-/// для всех таблиц и списков; не подменяй её коэффициентом на месте, иначе
-/// виртуализация и попадание мышью снова разъедутся.
+/// Высота строки списка из системной темы (`list.row_height`). Если ОС его не
+/// задаёт, остаётся общий компактный ритм 1.75 rem. Виртуализация и попадание
+/// мышью считают от этого же числа.
 pub(crate) fn row_h() -> f32 {
-    snap(f32::from(ROW_HEIGHT.to_pixels(px(rem()))))
+    snap(metric(&ROW_HEIGHT_PX))
 }
 
 /// Вертикальный отступ меню.
@@ -153,14 +279,15 @@ pub(crate) fn menu_pad_y() -> f32 {
     rem() * 0.25
 }
 
-/// Шаг строки меню (18–19 px при базовом масштабе, как в 7-Zip FM).
+/// Шаг строки меню из системной темы: строка шрифта плюс отступы пункта.
 pub(crate) fn menu_item_h() -> f32 {
-    snap(rem() * 1.35)
+    snap(metric(&MENU_ITEM_HEIGHT_PX))
 }
 
-/// Шапка таблицы в стиле Windows 11 (28 px).
+/// Шапка таблицы из системной темы (`list.header_height`); без неё — высота
+/// строки, как у китовой таблицы.
 pub(crate) fn header_h() -> f32 {
-    snap(rem() * 2.0)
+    snap(metric(&HEADER_HEIGHT_PX))
 }
 
 /// Статус-бар в стиле Windows 11 (24 px).
@@ -215,8 +342,8 @@ pub const DIALOG_LABEL_W: f32 = 150.;
 
 /// Палитра окна: имена по смыслу, значения — из темы кита.
 ///
-/// Это единственная точка перевода ролей `gpui-kit-theme` в цвета окна.
-/// `accent` семейной палитры — едва заметная поверхность, поэтому брендовым
+/// Это единственная точка перевода ролей `native-theme-gpui` в цвета окна.
+/// `accent` палитры — едва заметная поверхность, поэтому брендовым
 /// акцентом (рамка фокуса, активная панель, перетаскивание) служит `primary`.
 #[derive(Debug, Clone, Copy)]
 pub struct Colors {
@@ -295,17 +422,17 @@ impl Colors {
 
 /// Какая тема выбрана в «Вид → Тема».
 ///
-/// Палитра одна — семейная из `gpui-kit-theme`. `System` не отдельный набор
-/// цветов, а режим слежения: при старте и при смене системного оформления
-/// `gpui_kit_theme::apply` выбирает светлую или тёмную половину и, если режим
-/// совпал с ОС, берёт поверхности и акцент из системных настроек.
+/// Палитра одна — системная из `native-theme-gpui`. `System` не отдельный
+/// набор цветов, а режим слежения: обе половины ставятся через `apply`, и
+/// `gpui-component` переключается вместе с оформлением ОС, а `Light`/`Dark`
+/// явно выбирают одну из них.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ThemePreference {
     /// Как в системе (по умолчанию): светлая днём, тёмная ночью.
     #[default]
     System,
     Light,
-    /// «Тёмная»: явно выбранная тёмная половина семейной темы.
+    /// «Тёмная»: явно выбранная тёмная половина системной темы.
     Dark,
 }
 
@@ -327,12 +454,12 @@ impl ThemePreference {
         }
     }
 
-    /// Режим для общего крейта темы.
-    fn family(self) -> FamilyThemePreference {
+    /// Явная схема для коннектора темы; `None` — следовать за ОС.
+    fn scheme(self) -> Option<Scheme> {
         match self {
-            Self::System => FamilyThemePreference::System,
-            Self::Light => FamilyThemePreference::Light,
-            Self::Dark => FamilyThemePreference::Dark,
+            Self::System => None,
+            Self::Light => Some(Scheme::Light),
+            Self::Dark => Some(Scheme::Dark),
         }
     }
 }
@@ -355,47 +482,102 @@ pub fn init(preference: ThemePreference, scale: FontScale, cx: &mut App) {
 
 /// Переключает палитру и заново применяет наш кегль.
 ///
-/// Возвращает предупреждение, если встроенную тему семейства не удалось
-/// разрешить: ошибку должно быть видно, а галочка темы не должна врать.
+/// Возвращает предупреждение, если оформление ОС не удалось прочитать:
+/// ошибку должно быть видно, а галочка темы не должна врать.
 ///
-/// `System` спрашивает оформление у платформы (`window.appearance()`, а без
-/// окна — `cx.window_appearance()`): это работает и на Windows, и на macOS, и
-/// на Linux через портал оформления. Остальные варианты задают режим явно.
+/// `System` ставит обе половины системной темы (активную схему ОС — последней),
+/// чтобы смена оформления в ОС переключала палитру без нашего участия.
+/// `Light` и `Dark` ставят выбранную половину явно.
 pub(crate) fn apply(
     preference: ThemePreference,
-    window: Option<&mut Window>,
+    _window: Option<&mut Window>,
     cx: &mut App,
 ) -> Option<String> {
-    let documents = match gpui_kit_theme::embedded_documents() {
-        Ok(documents) => documents,
+    let system = match SystemTheme::from_system() {
+        Ok(system) => system,
         Err(error) => {
             return Some(format!(
-                "Встроенная тема семейства повреждена ({error}); тема не применена"
+                "Не удалось прочитать оформление ОС ({error}); тема не применена"
             ));
         }
     };
-    let warning = gpui_kit_theme::apply(
-        preference.family(),
-        &documents,
-        &Overrides::default(),
-        window.as_deref(),
-        cx,
-    )
-    .err()
-    .map(|error| format!("Не удалось применить тему: {error}"));
-    // Общий крейт уже посчитал системный rem. Запоминаем его, чтобы
+    // Обе половины одной темы: тогда `Theme::change` и системная смена
+    // оформления переключают палитру без нашего участия. Последняя вызванная
+    // `apply` становится текущей.
+    let context = system.context().clone();
+    let os_scheme = context.scheme;
+    let light = system.resolve(&context.clone().with_scheme(Scheme::Light));
+    let dark = system.resolve(&context.with_scheme(Scheme::Dark));
+    let installed = match preference.scheme() {
+        None => {
+            let (other, shown) = if os_scheme == Scheme::Dark {
+                (&light, &dark)
+            } else {
+                (&dark, &light)
+            };
+            native_theme_gpui::apply(other, cx).and_then(|()| native_theme_gpui::apply(shown, cx))
+        }
+        Some(Scheme::Dark) => native_theme_gpui::apply(&dark, cx),
+        Some(_) => native_theme_gpui::apply(&light, cx),
+    };
+    if let Err(unmapped) = installed {
+        return Some(format!(
+            "Не удалось применить системную тему ({unmapped}); тема применена не полностью"
+        ));
+    }
+    // Коннектор уже посчитал системный rem. Запоминаем его, чтобы
     // [`FontScale::System`] и метрики окна жили на том же числе.
-    let system_rem = gpui_kit_theme::system::look().rem_size;
-    set_system_font_px(system_rem * gpui_kit_theme::TEXT_REMS);
+    let system_rem = f32::from(Theme::global(cx).font_size);
+    set_system_font_px(system_rem * TEXT_REMS);
     Theme::update(cx, |theme| theme.font_size = px(rem()));
-    warning
+    apply_native_metrics(cx);
+    None
+}
+
+/// Раскладывает метрики системной темы по атомикам окна.
+///
+/// Высоты списка, шапки и меню нужны без `Context`, поэтому их нельзя читать
+/// из темы на месте. Высота текста учитывает масштаб доступности: при
+/// увеличенном кегле строка не должна обрезать подпись.
+fn apply_native_metrics(cx: &App) {
+    let Some(resolved) = cx.native_theme().and_then(|theme| theme.resolved(cx)) else {
+        return;
+    };
+    let list = &resolved.list;
+    let fallback_row = rem() * ROW_HEIGHT_REMS;
+    // `line_height` у `TextStyle` уже в пикселях: тема считает его из
+    // множителя и кегля сама, текстскейл тоже уже применён.
+    let list_line = list.item_label(ListQuery::default()).line_height;
+    let row = list.row(ListQuery::default()).min_size[1]
+        .map_or(fallback_row, |h| h.max(list_line.ceil()));
+    set_metric(&ROW_HEIGHT_PX, row);
+    set_metric(
+        &HEADER_HEIGHT_PX,
+        list.header(ListQuery::default()).min_size[1].map_or(row, |h| h.max(list_line.ceil())),
+    );
+
+    let menu = &resolved.menu;
+    let panel = menu.panel(StyleQuery::default());
+    let mut menu_pad = 0.0;
+    if panel.stated.contains(PartStated::PADDING_TOP) {
+        menu_pad += panel.padding.top;
+    }
+    if panel.stated.contains(PartStated::PADDING_BOTTOM) {
+        menu_pad += panel.padding.bottom;
+    }
+    let menu_line = menu.item_label(StyleQuery::default()).line_height;
+    let item = menu.item(StyleQuery::default()).min_size[1];
+    set_metric(
+        &MENU_ITEM_HEIGHT_PX,
+        item.map_or(menu_line + menu_pad, |h| h.max(menu_line.ceil())),
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Colors, FontScale, ThemePreference, row_h};
     use gpui_kit::component::Theme;
-    use gpui_kit_theme::ThemePreference as FamilyThemePreference;
+    use native_theme_gpui::native_theme::Scheme;
 
     #[test]
     fn system_is_the_default_for_theme_and_font() {
@@ -429,16 +611,10 @@ mod tests {
     }
 
     #[test]
-    fn preferences_map_to_family_modes() {
-        assert_eq!(
-            ThemePreference::System.family(),
-            FamilyThemePreference::System
-        );
-        assert_eq!(
-            ThemePreference::Light.family(),
-            FamilyThemePreference::Light
-        );
-        assert_eq!(ThemePreference::Dark.family(), FamilyThemePreference::Dark);
+    fn preferences_map_to_native_schemes() {
+        assert_eq!(ThemePreference::System.scheme(), None);
+        assert_eq!(ThemePreference::Light.scheme(), Some(Scheme::Light));
+        assert_eq!(ThemePreference::Dark.scheme(), Some(Scheme::Dark));
     }
 
     #[test]

@@ -10,9 +10,14 @@ license = "Дом пустой, живите кто хочет!"
 
 [workspace.dependencies]
 # Один крейт — весь UI-стек. Версия одна на всю семью.
-gpui-kit = "0.11.0"
-# Общая тема семейства: палитра, типографика, радиусы, focus и shadow.
-gpui-kit-theme = { path = "../gpui-kit-theme" }
+# Выше 0.10 поднять нельзя: native-theme-gpui жёстко требует gpui-kit
+# `^0.10`/gpui-component `^0.10` (для 0.x это `<0.11`), и с китом 0.12
+# получились бы два разных `Theme`.
+gpui-kit = "0.10.0"
+# Тема из системных настроек: палитра, типографика, радиусы, focus и shadow.
+# Читает оформление ОС сам, без локального крейта семейства. 0.8 — последняя
+# версия коннектора, работает на модели native-theme 0.8.
+native-theme-gpui = { version = "0.8.0", features = ["native"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

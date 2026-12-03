@@ -264,12 +264,7 @@ impl MainWindow {
     ) -> impl IntoElement + use<> {
         let c = Colors::new(cx.theme());
         let running = self.job.as_ref().map(|job| job.kind.tool_action());
-        let mut bar = Toolbar::new("main-toolbar")
-            .px_2()
-            .py_0p5()
-            .gap_0p5()
-            .border_b_1()
-            .border_color(c.border);
+        let mut bar = Toolbar::new("main-toolbar").native_style(cx, geometry::toolbar);
         for (index, button) in TOOLBAR.into_iter().enumerate() {
             let action = button.action;
             let cancel_slot = Some(action) == running;
@@ -296,7 +291,7 @@ impl MainWindow {
                 format!("{label} ({hint})")
             };
             let item = Button::new(("tool", index))
-                .ghost()
+                .native_button(cx, NativeButtonKind::Toolbar)
                 .control_size()
                 .disabled(!enabled)
                 .accessibility_label(label)
@@ -403,7 +398,7 @@ impl MainWindow {
             .filter(|edit| edit.panel == panel_index && edit.input == input);
         let error = edit.and_then(|edit| edit.error.clone());
         let paste_input = input.clone();
-        let field = control_input(&input)
+        let field = control_input(cx, &input)
             .w_full()
             .h_full()
             // Своя рамка у контейнера уже есть. Без этого кит рисует поверх
@@ -491,7 +486,7 @@ impl MainWindow {
                 Button::new(("address-folders-btn", panel_index))
                     .icon(IconName::ChevronDown)
                     .tooltip("Папки")
-                    .ghost()
+                    .native_button(cx, NativeButtonKind::Ghost)
                     .control_size()
                     .disabled(blocked),
             )
@@ -539,7 +534,7 @@ impl MainWindow {
                         Button::new(("go-up", panel_index))
                             .icon(IconName::ArrowUp)
                             .tooltip("На уровень вверх (Backspace)")
-                            .ghost()
+                            .native_button(cx, NativeButtonKind::Ghost)
                             .control_size()
                             .text_sm()
                             .disabled(blocked)
@@ -557,7 +552,7 @@ impl MainWindow {
                         Button::new(("go-root", panel_index))
                             .label("\\")
                             .tooltip("В корень (\\)")
-                            .ghost()
+                            .native_button(cx, NativeButtonKind::Ghost)
                             .control_size()
                             .text_sm()
                             .disabled(blocked)
@@ -638,6 +633,7 @@ impl MainWindow {
         };
         let actionable = !self.modal_open() && (self.job.is_some() || self.notice.is_some());
         StatusBar::new()
+            .native_text(cx, geometry::status_bar)
             .text_body()
             .h(px(theme::status_h()))
             .text_sm()
@@ -645,7 +641,7 @@ impl MainWindow {
             .left(left)
             .child(
                 Button::new("operation-details")
-                    .ghost()
+                    .native_button(cx, NativeButtonKind::Ghost)
                     .control_size()
                     .text_sm()
                     .min_w(px(0.))
@@ -966,7 +962,7 @@ impl MainWindow {
             let is_open = open == Some(menu);
             let trigger = Button::new(("menu", menu.index()))
                 .label(menu.title())
-                .ghost()
+                .native_button(cx, NativeButtonKind::Toolbar)
                 .control_size()
                 .text_sm()
                 .disabled(
@@ -1040,13 +1036,14 @@ pub(crate) trait ControlSized: Sizable + Sized {
 
 impl<T: Sizable> ControlSized for T {}
 
-/// Поле ввода в едином размере. Высота и кегль — из [`ControlSized`];
+/// Поле ввода в едином размере. Высота, отступы и рамка — системные из
+/// `geometry::input`; кегль остаётся нашим единственным.
 /// `focus_bordered(false)` оставляем по умолчанию: в диалогах рамку рисует
 /// контейнер, иначе кит кладёт поверх вторую.
-pub(crate) fn control_input(state: &Entity<InputState>) -> Input {
+pub(crate) fn control_input(cx: &App, state: &Entity<InputState>) -> Input {
     Input::new(state)
         .control_size()
-        .text_size(px(theme::font_size()))
+        .native_text(cx, geometry::input)
         .focus_bordered(false)
 }
 
@@ -1055,9 +1052,16 @@ pub(crate) fn control_input(state: &Entity<InputState>) -> Input {
 /// Через неё идут подтверждение, отмена, «…», крестик и погашенные «✕/Y».
 /// Не добавляй отдельной кнопке диалога `.primary()`, `.ghost()` или свои
 /// `px_*`/`py_*`: рядом это сразу видно. Панель меню и тулбар — отдельное
-/// исключение: они остаются `ghost`, как в 7-Zip FM.
-pub(crate) fn ui_button(id: impl Into<ElementId> + 'static) -> Button {
-    Button::new(id).control_size().text_sm()
+/// исключение: они остаются плоскими, как в 7-Zip FM.
+pub(crate) fn ui_button(cx: &App, id: impl Into<ElementId> + 'static) -> Button {
+    let button = Button::new(id)
+        .control_size()
+        .text_sm()
+        .native_style(cx, geometry::button);
+    match bordered_button(cx) {
+        Some(variant) => button.custom(variant),
+        None => button,
+    }
 }
 
 /// Значок строки: системный, если он уже загружен, иначе встроенный SVG.
@@ -1093,15 +1097,16 @@ pub(crate) fn entry_icon(
 }
 
 pub(crate) fn dialog_button(
+    cx: &App,
     id: impl Into<ElementId> + 'static,
     label: impl Into<SharedString> + 'static,
 ) -> Button {
-    ui_button(id).label(label)
+    ui_button(cx, id).label(label)
 }
 
 /// Крестик закрытия: одна кнопка на все диалоги и дерево папок.
-pub(crate) fn close_button(id: &'static str) -> Button {
-    ui_button(id).label("×").tooltip("Закрыть (Esc)")
+pub(crate) fn close_button(cx: &App, id: &'static str) -> Button {
+    ui_button(cx, id).label("×").tooltip("Закрыть (Esc)")
 }
 
 /// Затемнение окна под модальным диалогом.
@@ -1194,19 +1199,19 @@ impl MainWindow {
     }
 
     /// Погашенная кнопка нереализованного действия.
-    pub(crate) fn soon_button(label: &'static str) -> impl IntoElement {
-        Self::marked_button(label)
+    pub(crate) fn soon_button(cx: &App, label: &'static str) -> impl IntoElement {
+        Self::marked_button(cx, label)
     }
 
     /// Погашенная кнопка невозможного действия («Y» в подписи).
-    pub(crate) fn impossible_button(label: &'static str) -> impl IntoElement {
-        Self::marked_button(label)
+    pub(crate) fn impossible_button(cx: &App, label: &'static str) -> impl IntoElement {
+        Self::marked_button(cx, label)
     }
 
-    pub(crate) fn marked_button(label: &'static str) -> impl IntoElement {
+    pub(crate) fn marked_button(cx: &App, label: &'static str) -> impl IntoElement {
         // Та же кнопка, что и живая, только disabled: высота, отступы, кегль и
         // вариант те же. Раньше это был свой div с другими метриками.
-        ui_button(label).label(label).disabled(true)
+        ui_button(cx, label).label(label).disabled(true)
     }
 
     /// Крестик в заголовке диалога.
@@ -1215,7 +1220,7 @@ impl MainWindow {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        close_button(id).on_click(cx.listener(|this, _event, window, cx| {
+        close_button(cx, id).on_click(cx.listener(|this, _event, window, cx| {
             this.close_modal();
             this.folder_picker = None;
             window.focus(&this.focus, cx);
@@ -1511,7 +1516,7 @@ const THEME_SUBMENU: [MenuEntry; 3] = [
 ];
 
 /// «Вид → Шрифт»: один кегль на всё окно. «Системный» стоит первым и по
-/// умолчанию — его задаёт ОС через общий `gpui-kit-theme`; малый/средний/
+/// умолчанию — его задаёт ОС через общий `native-theme-gpui`; малый/средний/
 /// большой остаются явным ручным переопределением.
 const FONT_SUBMENU: [MenuEntry; 4] = [
     item("Системный", "", MenuAction::Font(FontScale::System)),

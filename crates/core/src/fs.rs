@@ -163,7 +163,7 @@ fn same_entry(a: &Path, b: &Path) -> bool {
         use std::os::unix::fs::MetadataExt as _;
         // На регистронезависимой ФС оба имени ведут к одному inode; на
         // регистрозависимой — к разным, и перезапись запрещена.
-        return a_meta.dev() == b_meta.dev() && a_meta.ino() == b_meta.ino();
+        a_meta.dev() == b_meta.dev() && a_meta.ino() == b_meta.ino()
     }
     #[cfg(not(unix))]
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {

@@ -798,6 +798,7 @@ pub(crate) enum HistoryTarget {
 /// В ките есть `Select` (только выбор из списка) и `Combobox` (тоже без
 /// свободного ввода), поэтому здесь Input + стрелка с `Popover`: текст
 /// правится руками, а история только подсказывает недавние значения.
+#[allow(clippy::too_many_arguments)]
 fn combo_field(
     id: &'static str,
     input: &Entity<InputState>,
@@ -806,6 +807,7 @@ fn combo_field(
     target: HistoryTarget,
     c: &Colors,
     weak: WeakEntity<MainWindow>,
+    cx: &App,
 ) -> impl IntoElement {
     let popover = {
         let weak_open = weak.clone();
@@ -821,7 +823,7 @@ fn combo_field(
                 Button::new((id, 1u32))
                     .icon(IconName::ChevronDown)
                     .tooltip("Недавние значения")
-                    .ghost()
+                    .native_button(cx, NativeButtonKind::Ghost)
                     .control_size()
                     .tab_stop(false),
             )
@@ -894,7 +896,7 @@ fn combo_field(
         .overflow_hidden()
         .child(
             div().flex_1().min_w(px(0.)).h_full().child(
-                control_input(input)
+                control_input(cx, input)
                     .w_full()
                     .h_full()
                     // Рамку рисует контейнер, иначе на фокусе будет вторая.
@@ -1013,10 +1015,11 @@ impl MainWindow {
 
         let weak = cx.entity().downgrade();
 
-        let input = |state: &Entity<InputState>| control_input(state).w_full();
+        let input = |state: &Entity<InputState>| control_input(cx, state).w_full();
         let select = |state: &CreateSelect, disabled: bool| {
             Select::new(state)
                 .control_size()
+                .native_text(cx, geometry::select)
                 .w_full()
                 .disabled(disabled)
         };
@@ -1060,9 +1063,10 @@ impl MainWindow {
                         HistoryTarget::Archive,
                         &c,
                         weak.clone(),
+                        cx,
                     )))
                     .child(
-                        dialog_button("dlg-archive-browse", "…")
+                        dialog_button(cx, "dlg-archive-browse", "…")
                             .tooltip("Выбрать папку")
                             .tab_stop(false)
                             .on_click(cx.listener(|this, _event, window, cx| {
@@ -1183,6 +1187,7 @@ impl MainWindow {
                         HistoryTarget::Volume,
                         &c,
                         weak.clone(),
+                        cx,
                     )),
             )
             .child(
@@ -1194,7 +1199,7 @@ impl MainWindow {
             .child(
                 h_flex()
                     .pt_1()
-                    .child(dialog_button("dlg-create-options-btn", "Настройки")),
+                    .child(dialog_button(cx, "dlg-create-options-btn", "Настройки")),
             );
 
         let right = v_flex()
@@ -1348,7 +1353,7 @@ impl MainWindow {
             .py_2()
             .border_t_1()
             .border_color(c.border)
-            .child(dialog_button("dlg-create", "OK").on_click(cx.listener(
+            .child(dialog_button(cx, "dlg-create", "OK").on_click(cx.listener(
                 |this, _event, window, cx| {
                     this.submit_create(cx);
                     if this.modal.is_none() {
@@ -1357,14 +1362,16 @@ impl MainWindow {
                     cx.notify();
                 },
             )))
-            .child(dialog_button("dlg-cancel", "Отмена").on_click(cx.listener(
-                |this, _event, window, cx| {
-                    this.close_modal();
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                },
-            )))
-            .child(Self::soon_button("Помощь"));
+            .child(
+                dialog_button(cx, "dlg-cancel", "Отмена").on_click(cx.listener(
+                    |this, _event, window, cx| {
+                        this.close_modal();
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(Self::soon_button(cx, "Помощь"));
 
         dialog_layer(
             &c,

@@ -18,12 +18,12 @@ impl MainWindow {
             .px_3()
             .py_2()
             .child(
-                dialog_button("notice-copy", "Копировать").on_click(move |_, _, cx| {
+                dialog_button(cx, "notice-copy", "Копировать").on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                 }),
             )
             .child(
-                dialog_button("notice-close", "Закрыть").on_click(cx.listener(
+                dialog_button(cx, "notice-close", "Закрыть").on_click(cx.listener(
                     |this, _, window, cx| {
                         this.close_modal();
                         window.focus(&this.focus, cx);
@@ -68,9 +68,9 @@ impl MainWindow {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .child(control_input(&dialog.destination).w_full()),
+                            .child(control_input(cx, &dialog.destination).w_full()),
                     )
-                    .child(dialog_button("extract-pick", "…").on_click(cx.listener(
+                    .child(dialog_button(cx, "extract-pick", "…").on_click(cx.listener(
                         |this, _event, window, cx| {
                             this.open_picker(PickerTarget::Extract, window, cx);
                             cx.notify();
@@ -101,7 +101,12 @@ impl MainWindow {
                             .min_w(px(0.))
                             .gap_1()
                             .child(div().text_sm().child("Пути к файлам:"))
-                            .child(Select::new(&dialog.paths_select).control_size().w_full())
+                            .child(
+                                Select::new(&dialog.paths_select)
+                                    .control_size()
+                                    .native_text(cx, geometry::select)
+                                    .w_full(),
+                            )
                             .child(
                                 Checkbox::new("ex-elim-dup")
                                     .control_size()
@@ -117,6 +122,7 @@ impl MainWindow {
                             .child(
                                 Select::new(&dialog.overwrite_select)
                                     .control_size()
+                                    .native_text(cx, geometry::select)
                                     .w_full(),
                             ),
                     )
@@ -126,7 +132,7 @@ impl MainWindow {
                             .min_w(px(0.))
                             .gap_1()
                             .child(div().text_sm().child("Пароль"))
-                            .child(control_input(&dialog.password).w_full())
+                            .child(control_input(cx, &dialog.password).w_full())
                             .child(
                                 Checkbox::new("ex-show-pass")
                                     .control_size()
@@ -172,7 +178,7 @@ impl MainWindow {
             .py_2()
             .border_t_1()
             .border_color(c.border)
-            .child(dialog_button("ex-ok", "OK").on_click(cx.listener(
+            .child(dialog_button(cx, "ex-ok", "OK").on_click(cx.listener(
                 |this, _event, window, cx| {
                     this.submit_extract(cx);
                     if this.modal.is_none() {
@@ -181,14 +187,16 @@ impl MainWindow {
                     cx.notify();
                 },
             )))
-            .child(dialog_button("ex-cancel", "Отмена").on_click(cx.listener(
-                |this, _event, window, cx| {
-                    this.close_modal();
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                },
-            )))
-            .child(Self::soon_button("Помощь"));
+            .child(
+                dialog_button(cx, "ex-cancel", "Отмена").on_click(cx.listener(
+                    |this, _event, window, cx| {
+                        this.close_modal();
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(Self::soon_button(cx, "Помощь"));
 
         dialog_layer(
             &c,
@@ -231,7 +239,7 @@ impl MainWindow {
                             .child(dialog.archive.display().to_string()),
                     ),
             )
-            .child(self.dialog_row("Пароль:", control_input(&dialog.password).w_full()))
+            .child(self.dialog_row("Пароль:", control_input(cx, &dialog.password).w_full()))
             .child(
                 div()
                     .text_sm()
@@ -264,19 +272,23 @@ impl MainWindow {
             .py_2()
             .border_t_1()
             .border_color(c.border)
-            .child(dialog_button("test-ok", "Проверить").on_click(cx.listener(
-                |this, _event, _window, cx| {
-                    this.submit_test(cx);
-                    cx.notify();
-                },
-            )))
-            .child(dialog_button("test-cancel", "Отмена").on_click(cx.listener(
-                |this, _event, window, cx| {
-                    this.close_modal();
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                },
-            )));
+            .child(
+                dialog_button(cx, "test-ok", "Проверить").on_click(cx.listener(
+                    |this, _event, _window, cx| {
+                        this.submit_test(cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                dialog_button(cx, "test-cancel", "Отмена").on_click(cx.listener(
+                    |this, _event, window, cx| {
+                        this.close_modal();
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    },
+                )),
+            );
 
         dialog_layer(
             &c,
@@ -348,13 +360,15 @@ impl MainWindow {
             .py_2()
             .border_t_1()
             .border_color(c.border)
-            .child(dialog_button("test-result-ok", "OK").on_click(cx.listener(
-                |this, _event, window, cx| {
-                    this.close_modal();
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                },
-            )));
+            .child(
+                dialog_button(cx, "test-result-ok", "OK").on_click(cx.listener(
+                    |this, _event, window, cx| {
+                        this.close_modal();
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    },
+                )),
+            );
 
         dialog_layer(
             &c,
@@ -390,7 +404,7 @@ impl MainWindow {
                     .overflow_hidden()
                     .child(dialog.archive.display().to_string()),
             )
-            .child(self.dialog_row("Пароль:", control_input(&dialog.password).w_full()))
+            .child(self.dialog_row("Пароль:", control_input(cx, &dialog.password).w_full()))
             .child(
                 div()
                     .text_sm()
@@ -406,19 +420,23 @@ impl MainWindow {
             .py_2()
             .border_t_1()
             .border_color(c.border)
-            .child(dialog_button("open-ok", "Открыть").on_click(cx.listener(
-                |this, _event, _window, cx| {
-                    this.submit_open_password(cx);
-                    cx.notify();
-                },
-            )))
-            .child(dialog_button("open-cancel", "Отмена").on_click(cx.listener(
-                |this, _event, window, cx| {
-                    this.close_modal();
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                },
-            )));
+            .child(
+                dialog_button(cx, "open-ok", "Открыть").on_click(cx.listener(
+                    |this, _event, _window, cx| {
+                        this.submit_open_password(cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                dialog_button(cx, "open-cancel", "Отмена").on_click(cx.listener(
+                    |this, _event, window, cx| {
+                        this.close_modal();
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    },
+                )),
+            );
 
         dialog_layer(
             &c,
@@ -538,7 +556,7 @@ impl MainWindow {
             .border_t_1()
             .border_color(c.border)
             .child(
-                dialog_button("hash-copy", "Копировать").on_click(cx.listener(
+                dialog_button(cx, "hash-copy", "Копировать").on_click(cx.listener(
                     |this, _event, _window, cx| {
                         if let Some(Modal::Hash(dialog)) = &this.modal {
                             cx.write_to_clipboard(ClipboardItem::new_string(
@@ -553,18 +571,20 @@ impl MainWindow {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(dialog_button("hash-ok", "OK").on_click(cx.listener(
+                    .child(dialog_button(cx, "hash-ok", "OK").on_click(cx.listener(
                         |this, _event, _window, cx| {
                             this.close_modal();
                             cx.notify();
                         },
                     )))
-                    .child(dialog_button("hash-cancel", "Отмена").on_click(cx.listener(
-                        |this, _event, _window, cx| {
-                            this.close_modal();
-                            cx.notify();
-                        },
-                    ))),
+                    .child(
+                        dialog_button(cx, "hash-cancel", "Отмена").on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.close_modal();
+                                cx.notify();
+                            },
+                        )),
+                    ),
             );
 
         dialog_layer(
@@ -626,7 +646,10 @@ impl MainWindow {
             .px_4()
             .py_3()
             .gap_2()
-            .child(self.dialog_row(dialog.action.label(), control_input(&dialog.input).w_full()))
+            .child(self.dialog_row(
+                dialog.action.label(),
+                control_input(cx, &dialog.input).w_full(),
+            ))
             .children(dialog.error.clone().map(|text| {
                 div()
                     .text_sm()
@@ -643,7 +666,7 @@ impl MainWindow {
             .border_t_1()
             .border_color(c.border)
             .child(
-                dialog_button("prompt-ok", dialog.action.button()).on_click(cx.listener(
+                dialog_button(cx, "prompt-ok", dialog.action.button()).on_click(cx.listener(
                     |this, _event, _window, cx| {
                         this.submit_prompt(cx);
                         cx.notify();
@@ -651,7 +674,7 @@ impl MainWindow {
                 )),
             )
             .child(
-                dialog_button("prompt-cancel", "Отмена").on_click(cx.listener(
+                dialog_button(cx, "prompt-cancel", "Отмена").on_click(cx.listener(
                     |this, _event, window, cx| {
                         this.close_modal();
                         window.focus(&this.focus, cx);
@@ -702,65 +725,66 @@ impl MainWindow {
             .map(|path| path.display().to_string())
             .unwrap_or_default();
 
-        let body = v_flex()
-            .px_4()
-            .py_3()
-            .gap_2()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(c.muted)
-                            .child(format!("Объектов: {}", dialog.sources.len())),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(c.muted)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .child(first),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().w(px(DIALOG_LABEL_W)).text_sm().child("Куда:"))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .child(control_input(&dialog.destination).w_full()),
-                            )
-                            .child(dialog_button("transfer-pick", "…").on_click(cx.listener(
-                                |this, _event, window, cx| {
-                                    this.open_picker(PickerTarget::Transfer, window, cx);
-                                    cx.notify();
-                                },
-                            ))),
-                    ),
-            )
-            .children(dialog.error.clone().map(|text| {
-                div()
-                    .text_sm()
-                    .text_color(c.error())
-                    .whitespace_normal()
-                    .child(text)
-            }))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w(px(DIALOG_LABEL_W))
-                            .text_sm()
-                            .child("При совпадении:"),
-                    )
-                    .child(modes),
-            );
+        let body =
+            v_flex()
+                .px_4()
+                .py_3()
+                .gap_2()
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(c.muted)
+                                .child(format!("Объектов: {}", dialog.sources.len())),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(c.muted)
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .child(first),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().w(px(DIALOG_LABEL_W)).text_sm().child("Куда:"))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .child(control_input(cx, &dialog.destination).w_full()),
+                                )
+                                .child(dialog_button(cx, "transfer-pick", "…").on_click(
+                                    cx.listener(|this, _event, window, cx| {
+                                        this.open_picker(PickerTarget::Transfer, window, cx);
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
+                )
+                .children(dialog.error.clone().map(|text| {
+                    div()
+                        .text_sm()
+                        .text_color(c.error())
+                        .whitespace_normal()
+                        .child(text)
+                }))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(DIALOG_LABEL_W))
+                                .text_sm()
+                                .child("При совпадении:"),
+                        )
+                        .child(modes),
+                );
 
         let footer = h_flex()
             .justify_end()
@@ -770,7 +794,7 @@ impl MainWindow {
             .border_t_1()
             .border_color(c.border)
             .child(
-                dialog_button("transfer-ok", dialog.kind.button()).on_click(cx.listener(
+                dialog_button(cx, "transfer-ok", dialog.kind.button()).on_click(cx.listener(
                     |this, _event, window, cx| {
                         this.submit_transfer(cx);
                         if this.modal.is_none() {
@@ -781,7 +805,7 @@ impl MainWindow {
                 )),
             )
             .child(
-                dialog_button("transfer-cancel", "Отмена").on_click(cx.listener(
+                dialog_button(cx, "transfer-cancel", "Отмена").on_click(cx.listener(
                     |this, _event, window, cx| {
                         this.close_modal();
                         window.focus(&this.focus, cx);
@@ -881,14 +905,14 @@ impl MainWindow {
                     .overflow_hidden()
                     .child(selected_text),
             )
-            .child(dialog_button("picker-ok", "ОК").on_click(cx.listener(
+            .child(dialog_button(cx, "picker-ok", "ОК").on_click(cx.listener(
                 |this, _event, window, cx| {
                     this.picker_ok(window, cx);
                     cx.notify();
                 },
             )))
             .child(
-                dialog_button("picker-cancel", "Отмена").on_click(cx.listener(
+                dialog_button(cx, "picker-cancel", "Отмена").on_click(cx.listener(
                     |this, _event, _window, cx| {
                         this.folder_picker = None;
                         cx.notify();
@@ -902,7 +926,7 @@ impl MainWindow {
                 560.,
                 "Выбор папки",
                 // Свой крестик: закрывать дерево, не закрывая диалог под ним.
-                close_button("picker-x").on_click(cx.listener(|this, _event, _window, cx| {
+                close_button(cx, "picker-x").on_click(cx.listener(|this, _event, _window, cx| {
                     this.folder_picker = None;
                     cx.notify();
                 })),
@@ -1039,7 +1063,7 @@ impl MainWindow {
                 .border_t_1()
                 .border_color(c.border)
                 .child(
-                    dialog_button("progress-close", "Закрыть").on_click(cx.listener(
+                    dialog_button(cx, "progress-close", "Закрыть").on_click(cx.listener(
                         |this, _event, _window, cx| {
                             this.done_job = None;
                             cx.notify();
@@ -1054,17 +1078,19 @@ impl MainWindow {
                 .py_2()
                 .border_t_1()
                 .border_color(c.border)
-                .child(dialog_button("progress-bg", "Фоном").on_click(cx.listener(
-                    |this, _event, window, cx| {
-                        this.job_to_background();
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    },
-                )))
-                .child(Self::impossible_button("Y Пауза"))
+                .child(
+                    dialog_button(cx, "progress-bg", "Фоном").on_click(cx.listener(
+                        |this, _event, window, cx| {
+                            this.job_to_background();
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(Self::impossible_button(cx, "Y Пауза"))
                 .child(div().flex_1())
                 .child(
-                    dialog_button("progress-cancel", "Отмена").on_click(cx.listener(
+                    dialog_button(cx, "progress-cancel", "Отмена").on_click(cx.listener(
                         |this, _event, _window, cx| {
                             this.cancel_job();
                             cx.notify();
@@ -1143,20 +1169,20 @@ impl MainWindow {
         };
 
         let stop = if running {
-            dialog_button("bench-stop", "Стоп")
+            dialog_button(cx, "bench-stop", "Стоп")
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.stop_bench(cx);
                 }))
                 .into_any_element()
         } else {
-            Self::marked_button("Стоп").into_any_element()
+            Self::marked_button(cx, "Стоп").into_any_element()
         };
 
         let top_buttons = v_flex()
             .flex_none()
             .gap_2()
             .child(
-                dialog_button("bench-restart", "Перезапуск").on_click(cx.listener(
+                dialog_button(cx, "bench-restart", "Перезапуск").on_click(cx.listener(
                     |this, _event, _window, cx| {
                         this.open_bench(cx);
                         cx.notify();
@@ -1312,9 +1338,9 @@ impl MainWindow {
             .py_2()
             .border_t_1()
             .border_color(c.border)
-            .child(Self::soon_button("Помощь"))
+            .child(Self::soon_button(cx, "Помощь"))
             .child(
-                dialog_button("bench-cancel", "Отмена").on_click(cx.listener(
+                dialog_button(cx, "bench-cancel", "Отмена").on_click(cx.listener(
                     |this, _event, _window, cx| {
                         this.close_modal();
                         cx.notify();
@@ -1712,7 +1738,7 @@ impl MainWindow {
                     .text_sm()
                     .text_color(c.muted)
                     .child("Оболочка: archiver-app 0.1 · ядро archiver-core")
-                    .child("UI: gpui-kit 0.11.0 · тема: gpui-kit-theme"),
+                    .child("UI: gpui-kit 0.10.0 · тема: native-theme-gpui"),
             );
 
         let footer = h_flex()
@@ -1724,13 +1750,13 @@ impl MainWindow {
             .border_t_1()
             .border_color(c.border)
             .child(
-                dialog_button("about-site", "www.7-zip.org").on_click(cx.listener(
+                dialog_button(cx, "about-site", "www.7-zip.org").on_click(cx.listener(
                     |_, _, _window, _cx| {
                         let _ = shell_open(Path::new("https://www.7-zip.org"), ShellVerb::Open);
                     },
                 )),
             )
-            .child(dialog_button("about-ok", "OK").on_click(cx.listener(
+            .child(dialog_button(cx, "about-ok", "OK").on_click(cx.listener(
                 |this, _event, _window, cx| {
                     this.close_modal();
                     cx.notify();

@@ -1,7 +1,7 @@
 //! Guards the single family typography and the compact control scale.
 //!
 //! The palette, type base, radii, focus and shadow belong to
-//! `gpui-kit-theme`. A local `text_size(...)`, a raw `font_family`, or a
+//! `native-theme-gpui`. A local `text_size(...)`, a raw `font_family`, or a
 //! control at the library's default size would quietly add a second type step
 //! next to the family one, so these tests fail on any such occurrence.
 //!
@@ -69,12 +69,14 @@ fn interface_has_one_text_token() {
             for needle in SIZE_STEPS {
                 push_hits(&path, &source, needle, &mut violations);
             }
-        }
-        for (index, line) in source.lines().enumerate() {
-            if SIZE_OVERRIDES.iter().any(|needle| line.contains(needle))
-                && !line.contains("theme::font_size")
-            {
-                violations.push(format!("{}:{}: {}", path.display(), index + 1, line.trim()));
+            // theme.rs — единственное место, где размеры текста собираются:
+            // вьюхи берут их через `theme::font_size()`.
+            for (index, line) in source.lines().enumerate() {
+                if SIZE_OVERRIDES.iter().any(|needle| line.contains(needle))
+                    && !line.contains("theme::font_size")
+                {
+                    violations.push(format!("{}:{}: {}", path.display(), index + 1, line.trim()));
+                }
             }
         }
         for needle in FAMILY_OVERRIDES {

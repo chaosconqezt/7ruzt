@@ -342,6 +342,7 @@ impl MainWindow {
         rename_input: Option<Entity<InputState>>,
         c: &Colors,
         weak: WeakEntity<MainWindow>,
+        cx: &App,
     ) -> impl IntoElement {
         let renaming = rename_input.is_some();
         let full_name = data.name.clone();
@@ -382,6 +383,7 @@ impl MainWindow {
             .items_center()
             .w_full()
             .h(px(theme::row_h()))
+            .native_text(cx, geometry::list_item)
             .px_2()
             // Справа резерв под полосу прокрутки — как в шапке: иначе колонки
             // шапки и строк разъезжаются на её ширину (скроллбар — overlay).
@@ -437,7 +439,7 @@ impl MainWindow {
             Some(input) => div()
                 .flex_1()
                 .min_w(px(0.))
-                .child(control_input(&input).w_full().appearance(false))
+                .child(control_input(cx, &input).w_full().appearance(false))
                 .into_any_element(),
             None => div()
                 .whitespace_nowrap()
@@ -700,7 +702,7 @@ impl MainWindow {
         let list = uniform_list(
             ("file-list", panel_index),
             total,
-            move |range, _window, _cx| {
+            move |range, _window, cx| {
                 let mut items: Vec<AnyElement> = Vec::with_capacity(range.len());
                 for index in range {
                     let Some(entry) = entries.get(index) else {
@@ -767,6 +769,7 @@ impl MainWindow {
                             rename_input,
                             &c,
                             weak.clone(),
+                            cx,
                         )
                         .into_any_element(),
                     );
@@ -845,7 +848,7 @@ impl MainWindow {
         let list = uniform_list(
             ("file-list", panel_index),
             total,
-            move |range, _window, _cx| {
+            move |range, _window, cx| {
                 let mut items: Vec<AnyElement> = Vec::with_capacity(range.len());
                 for index in range {
                     let Some(entry) = entries.get(index) else {
@@ -911,6 +914,7 @@ impl MainWindow {
                             rename_input,
                             &c,
                             weak.clone(),
+                            cx,
                         )
                         .into_any_element(),
                     );
@@ -996,7 +1000,7 @@ impl MainWindow {
         let list = uniform_list(
             ("file-list", panel_index),
             rows,
-            move |range, _window, _cx| {
+            move |range, _window, cx| {
                 let mut items: Vec<AnyElement> = Vec::with_capacity(range.len());
                 for row in range {
                     let mut line = h_flex().items_start().w_full().h(px(tile_h));
@@ -1069,6 +1073,7 @@ impl MainWindow {
                             rename_input,
                             &c,
                             weak.clone(),
+                            cx,
                         ));
                     }
                     items.push(line.into_any_element());
@@ -1342,6 +1347,7 @@ impl MainWindow {
         rename_input: Option<Entity<InputState>>,
         c: &Colors,
         weak: WeakEntity<MainWindow>,
+        cx: &App,
     ) -> impl IntoElement {
         let renaming = rename_input.is_some();
         let full_name = data.name.clone();
@@ -1362,7 +1368,7 @@ impl MainWindow {
             Some(input) => div()
                 .flex_1()
                 .min_w(px(0.))
-                .child(control_input(&input).w_full().appearance(false))
+                .child(control_input(cx, &input).w_full().appearance(false))
                 .into_any_element(),
             None => div()
                 .whitespace_nowrap()
@@ -1377,6 +1383,7 @@ impl MainWindow {
             .items_center()
             .w_full()
             .h(px(theme::row_h()))
+            .native_text(cx, geometry::list_item)
             .px_2()
             .gap_2()
             .rounded_sm()
@@ -1498,6 +1505,7 @@ impl MainWindow {
         rename_input: Option<Entity<InputState>>,
         c: &Colors,
         weak: WeakEntity<MainWindow>,
+        cx: &App,
     ) -> AnyElement {
         let renaming = rename_input.is_some();
         let full_name = data.name.clone();
@@ -1523,7 +1531,7 @@ impl MainWindow {
         let name_part = match rename_input {
             Some(input) => div()
                 .w(px(width - 8.))
-                .child(control_input(&input).w_full().appearance(false))
+                .child(control_input(cx, &input).w_full().appearance(false))
                 .into_any_element(),
             None => div()
                 .max_w(px(width - 8.))
