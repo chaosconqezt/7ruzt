@@ -103,15 +103,15 @@ impl Render for DragArchive {
 }
 
 fn drag_ghost(label: String, cx: &mut App) -> impl IntoElement {
-    let c = Colors::new(cx.theme());
+    let c = Colors::new(cx);
     div()
         .px_2()
         .py_1()
-        .rounded_sm()
+        .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
         .border_1()
         .border_color(c.primary)
         .bg(c.bg)
-        .text_sm()
+        .text_body()
         .text_color(c.fg)
         .child(label)
 }
@@ -160,11 +160,11 @@ impl MainWindow {
             .h_full()
             .px_2()
             .border_r_1()
-            .border_color(c.border.opacity(0.6))
+            .border_color(c.border)
             .text_color(c.muted)
             .whitespace_nowrap()
             .overflow_hidden()
-            .text_center()
+            .text_left()
             .child(format!("{label}{marker}"));
 
         if let Some(key) = key {
@@ -190,7 +190,7 @@ impl MainWindow {
         panel_index: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let c = Colors::new(cx.theme());
+        let c = Colors::new(cx);
         let columns = self.columns(panel_index);
         let mut row = h_flex()
             .items_center()
@@ -346,19 +346,22 @@ impl MainWindow {
     ) -> impl IntoElement {
         let renaming = rename_input.is_some();
         let full_name = data.name.clone();
-        let hover = c.hover();
-        // Неактивная панель: выделение приглушённое и без синей рамки, чтобы
-        // было видно, какая панель сейчас принимает клавиатуру.
-        let selection_bg = if active {
-            c.selected()
-        } else {
-            c.fg.opacity(0.12)
+        let look = gpui_kit_theme::roles::RowLook {
+            cursor: current,
+            marked: selected,
+            hover: false,
+            active,
         };
-        let current_border = if current && active {
-            c.primary
-        } else {
-            c.bg.opacity(0.)
-        };
+        let selection_bg = gpui_kit_theme::list::row_background(look, &c.palette);
+        let foreground = gpui_kit_theme::list::row_foreground(look, &c.palette);
+        let name_color = gpui_kit_theme::list::row_name_foreground(look, &c.palette);
+        let hover = gpui_kit_theme::list::row_background(
+            gpui_kit_theme::roles::RowLook {
+                hover: true,
+                ..look
+            },
+            &c.palette,
+        );
 
         let cell = |width: f32, right: bool, value: String| {
             let mut cell = div()
@@ -383,29 +386,28 @@ impl MainWindow {
             .items_center()
             .w_full()
             .h(px(theme::row_h()))
-            .native_text(cx, geometry::list_item)
+            .text_body()
+            .line_height(px(theme::row_h()))
             .px_2()
             // Справа резерв под полосу прокрутки — как в шапке: иначе колонки
             // шапки и строк разъезжаются на её ширину (скроллбар — overlay).
             .pr(px(theme::scrollbar_w()))
-            .rounded_sm()
-            .border_1()
-            .border_color(current_border)
-            .when(selected, |this| this.bg(selection_bg))
-            .when(!selected, |this| this.hover(move |style| style.bg(hover)));
+            .bg(selection_bg)
+            .text_color(foreground)
+            .when(!current, |this| this.hover(move |style| style.bg(hover)));
 
         if !data.in_archive_panel && (data.is_dir || data.is_archive) {
             row = row
                 .drag_over::<DragFiles>(|style, _files, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).drop_target())
+                    style.bg(Colors::new(cx).drop_target())
                 })
                 .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).drop_target())
+                    style.bg(Colors::new(cx).drop_target())
                 });
         }
         if !data.in_archive_panel && data.is_dir {
             row = row.drag_over::<DragArchive>(|style, _archive, _window, cx| {
-                style.bg(Colors::new(cx.theme()).drop_target())
+                style.bg(Colors::new(cx).drop_target())
             });
         }
 
@@ -444,6 +446,7 @@ impl MainWindow {
             None => div()
                 .whitespace_nowrap()
                 .overflow_hidden()
+                .text_color(name_color)
                 .child(data.name.clone())
                 .into_any_element(),
         };
@@ -592,7 +595,7 @@ impl MainWindow {
     }
 
     pub(crate) fn list(&self, panel_index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let c = Colors::new(cx.theme());
+        let c = Colors::new(cx);
         // Пока открыт диалог, всё перекрыто оверлеем: строить строки незачем,
         // именно это и давало лаги при вводе в поле имени.
         let modal_open = self.modal_open();
@@ -648,7 +651,7 @@ impl MainWindow {
 
     /// Таблица с колонками — вид по умолчанию.
     pub(crate) fn details_list(&self, panel_index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let c = Colors::new(cx.theme());
+        let c = Colors::new(cx);
         let panel = self.panel(panel_index);
         let entries = panel.entries.clone();
         let total = entries.len();
@@ -782,13 +785,11 @@ impl MainWindow {
         .bg(c.bg)
         .track_scroll(&panel.list_scroll)
         .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-            style.bg(Colors::new(cx.theme()).drop_zone())
+            style.bg(Colors::new(cx).drop_zone())
         })
-        .drag_over::<DragFiles>(|style, _files, _window, cx| {
-            style.bg(Colors::new(cx.theme()).drop_zone())
-        })
+        .drag_over::<DragFiles>(|style, _files, _window, cx| style.bg(Colors::new(cx).drop_zone()))
         .drag_over::<DragArchive>(|style, _archive, _window, cx| {
-            style.bg(Colors::new(cx.theme()).drop_zone())
+            style.bg(Colors::new(cx).drop_zone())
         });
 
         self.list_container(panel_index, cx, list)
@@ -796,7 +797,7 @@ impl MainWindow {
 
     /// «Список» (Ctrl+3): одна колонка, плашка и имя.
     pub(crate) fn plain_list(&self, panel_index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let c = Colors::new(cx.theme());
+        let c = Colors::new(cx);
         let panel = self.panel(panel_index);
         let entries = panel.entries.clone();
         let total = entries.len();
@@ -927,13 +928,11 @@ impl MainWindow {
         .bg(c.bg)
         .track_scroll(&panel.list_scroll)
         .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-            style.bg(Colors::new(cx.theme()).drop_zone())
+            style.bg(Colors::new(cx).drop_zone())
         })
-        .drag_over::<DragFiles>(|style, _files, _window, cx| {
-            style.bg(Colors::new(cx.theme()).drop_zone())
-        })
+        .drag_over::<DragFiles>(|style, _files, _window, cx| style.bg(Colors::new(cx).drop_zone()))
         .drag_over::<DragArchive>(|style, _archive, _window, cx| {
-            style.bg(Colors::new(cx.theme()).drop_zone())
+            style.bg(Colors::new(cx).drop_zone())
         });
 
         self.list_container(panel_index, cx, list)
@@ -944,7 +943,7 @@ impl MainWindow {
     /// Виртуализация по строкам: одна строка `uniform_list` — ряд клеток,
     /// поэтому 2000 объектов рисуются так же быстро, как и таблица.
     pub(crate) fn grid_list(&self, panel_index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let c = Colors::new(cx.theme());
+        let c = Colors::new(cx);
         let panel = self.panel(panel_index);
         let mode = panel.view_mode;
         let columns = panel.grid_columns().max(1);
@@ -1086,13 +1085,11 @@ impl MainWindow {
         .bg(c.bg)
         .track_scroll(&panel.list_scroll)
         .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-            style.bg(Colors::new(cx.theme()).drop_zone())
+            style.bg(Colors::new(cx).drop_zone())
         })
-        .drag_over::<DragFiles>(|style, _files, _window, cx| {
-            style.bg(Colors::new(cx.theme()).drop_zone())
-        })
+        .drag_over::<DragFiles>(|style, _files, _window, cx| style.bg(Colors::new(cx).drop_zone()))
         .drag_over::<DragArchive>(|style, _archive, _window, cx| {
-            style.bg(Colors::new(cx.theme()).drop_zone())
+            style.bg(Colors::new(cx).drop_zone())
         });
 
         self.list_container(panel_index, cx, list)
@@ -1106,7 +1103,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
         list: impl IntoElement,
     ) -> AnyElement {
-        let c = Colors::new(cx.theme());
+        let c = Colors::new(cx);
         let scroll = self.panel(panel_index).list_scroll.clone();
         // Контекстное меню строится китом; ему передаём снимок состояния и
         // `WeakEntity`, как верхнему меню. В момент открытия состояние
@@ -1116,13 +1113,9 @@ impl MainWindow {
         let renaming = self.rename.is_some();
         let container = div()
             .id(("list-container", panel_index))
-            .drag_over::<DragFiles>(|style, _, _, cx| style.bg(Colors::new(cx.theme()).drop_zone()))
-            .drag_over::<DragArchive>(|style, _, _, cx| {
-                style.bg(Colors::new(cx.theme()).drop_zone())
-            })
-            .drag_over::<ExternalPaths>(|style, _, _, cx| {
-                style.bg(Colors::new(cx.theme()).drop_zone())
-            })
+            .drag_over::<DragFiles>(|style, _, _, cx| style.bg(Colors::new(cx).drop_zone()))
+            .drag_over::<DragArchive>(|style, _, _, cx| style.bg(Colors::new(cx).drop_zone()))
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(Colors::new(cx).drop_zone()))
             .flex()
             .flex_row()
             .flex_1()
@@ -1351,18 +1344,22 @@ impl MainWindow {
     ) -> impl IntoElement {
         let renaming = rename_input.is_some();
         let full_name = data.name.clone();
-        let hover = c.hover();
-        // В неактивной панели выделение приглушено и без синей рамки.
-        let selection_bg = if active {
-            c.selected()
-        } else {
-            c.fg.opacity(0.12)
+        let look = gpui_kit_theme::roles::RowLook {
+            cursor: current,
+            marked: selected,
+            hover: false,
+            active,
         };
-        let current_border = if current && active {
-            c.primary
-        } else {
-            c.bg.opacity(0.)
-        };
+        let selection_bg = gpui_kit_theme::list::row_background(look, &c.palette);
+        let foreground = gpui_kit_theme::list::row_foreground(look, &c.palette);
+        let name_color = gpui_kit_theme::list::row_name_foreground(look, &c.palette);
+        let hover = gpui_kit_theme::list::row_background(
+            gpui_kit_theme::roles::RowLook {
+                hover: true,
+                ..look
+            },
+            &c.palette,
+        );
 
         let name_part = match rename_input {
             Some(input) => div()
@@ -1373,6 +1370,7 @@ impl MainWindow {
             None => div()
                 .whitespace_nowrap()
                 .overflow_hidden()
+                .text_color(name_color)
                 .child(data.name.clone())
                 .into_any_element(),
         };
@@ -1383,27 +1381,26 @@ impl MainWindow {
             .items_center()
             .w_full()
             .h(px(theme::row_h()))
-            .native_text(cx, geometry::list_item)
+            .text_body()
+            .line_height(px(theme::row_h()))
             .px_2()
             .gap_2()
-            .rounded_sm()
-            .border_1()
-            .border_color(current_border)
-            .when(selected, |this| this.bg(selection_bg))
-            .when(!selected, |this| this.hover(move |style| style.bg(hover)));
+            .bg(selection_bg)
+            .text_color(foreground)
+            .when(!current, |this| this.hover(move |style| style.bg(hover)));
 
         if !data.in_archive_panel && (data.is_dir || data.is_archive) {
             row = row
                 .drag_over::<DragFiles>(|style, _files, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).drop_target())
+                    style.bg(Colors::new(cx).drop_target())
                 })
                 .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).drop_target())
+                    style.bg(Colors::new(cx).drop_target())
                 });
         }
         if !data.in_archive_panel && data.is_dir {
             row = row.drag_over::<DragArchive>(|style, _archive, _window, cx| {
-                style.bg(Colors::new(cx.theme()).drop_target())
+                style.bg(Colors::new(cx).drop_target())
             });
         }
 
@@ -1513,19 +1510,23 @@ impl MainWindow {
             ViewMode::LargeIcons => theme::ICON_LARGE,
             _ => theme::ICON_SMALL,
         };
-        let hover = c.hover();
         let width = theme::tile_width(mode);
-        // В неактивной панели выделение приглушено и без синей рамки.
-        let selection_bg = if active {
-            c.selected()
-        } else {
-            c.fg.opacity(0.12)
+        let look = gpui_kit_theme::roles::RowLook {
+            cursor: current,
+            marked: selected,
+            hover: false,
+            active,
         };
-        let current_border = if current && active {
-            c.primary
-        } else {
-            c.bg.opacity(0.)
-        };
+        let selection_bg = gpui_kit_theme::list::row_background(look, &c.palette);
+        let foreground = gpui_kit_theme::list::row_foreground(look, &c.palette);
+        let name_color = gpui_kit_theme::list::row_name_foreground(look, &c.palette);
+        let hover = gpui_kit_theme::list::row_background(
+            gpui_kit_theme::roles::RowLook {
+                hover: true,
+                ..look
+            },
+            &c.palette,
+        );
 
         // Поле ввода в клетке: у мелких значков иконку убираем — поле выше клетки.
         let name_part = match rename_input {
@@ -1535,10 +1536,11 @@ impl MainWindow {
                 .into_any_element(),
             None => div()
                 .max_w(px(width - 8.))
-                .text_sm()
+                .text_body()
                 .text_center()
                 .whitespace_nowrap()
                 .overflow_hidden()
+                .text_color(name_color)
                 .child(data.name.clone())
                 .into_any_element(),
         };
@@ -1553,24 +1555,22 @@ impl MainWindow {
             .items_center()
             .justify_center()
             .gap_1()
-            .rounded_sm()
-            .border_1()
-            .border_color(current_border)
-            .when(selected, |this| this.bg(selection_bg))
-            .when(!selected, |this| this.hover(move |style| style.bg(hover)));
+            .bg(selection_bg)
+            .text_color(foreground)
+            .when(!current, |this| this.hover(move |style| style.bg(hover)));
 
         if !data.in_archive_panel && (data.is_dir || data.is_archive) {
             tile = tile
                 .drag_over::<DragFiles>(|style, _files, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).drop_target())
+                    style.bg(Colors::new(cx).drop_target())
                 })
                 .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
-                    style.bg(Colors::new(cx.theme()).drop_target())
+                    style.bg(Colors::new(cx).drop_target())
                 });
         }
         if !data.in_archive_panel && data.is_dir {
             tile = tile.drag_over::<DragArchive>(|style, _archive, _window, cx| {
-                style.bg(Colors::new(cx.theme()).drop_target())
+                style.bg(Colors::new(cx).drop_target())
             });
         }
 

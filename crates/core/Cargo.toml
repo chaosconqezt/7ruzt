@@ -4,7 +4,6 @@ description = "Ядро архиватора: не знает ничего пр�
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 
 [dependencies]
 # Единственная зависимость ядра — календарь. Системное время приходит как UTC,

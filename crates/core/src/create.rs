@@ -1277,19 +1277,9 @@ mod tests {
         assert!(args.contains(&"-mem=ZipCrypto".to_string()));
     }
 
-    /// Вендоренный 7z лежит рядом с профилем сборки, а тестовый бинарник —
-    /// в `deps`. Поэтому поднимаемся на уровень выше.
-    fn test_tool() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        let profile = exe.parent()?.parent()?;
-        let name = if cfg!(windows) { "7z.exe" } else { "7zz" };
-        let path = profile.join(name);
-        path.is_file().then_some(path)
-    }
-
     #[test]
     fn zip_is_created_and_readable_with_default_settings() {
-        let Some(exe) = test_tool() else {
+        let Some(exe) = crate::test_7z() else {
             eprintln!("7z рядом с профилем не найден — тест создания ZIP пропущен");
             return;
         };
@@ -1321,7 +1311,7 @@ mod tests {
 
     #[test]
     fn tar_is_created_with_auto_format_flags() {
-        let Some(exe) = test_tool() else {
+        let Some(exe) = crate::test_7z() else {
             eprintln!("7z рядом с профилем не найден — тест создания TAR пропущен");
             return;
         };

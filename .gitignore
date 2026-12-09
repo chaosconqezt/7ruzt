@@ -1,6 +1,8 @@
 # Cargo build artifacts
 /target/
 _sandbox/
+# Локальная копия исходников 7-Zip, в репозиторий не входит.
+/7zip_original/
 # Editor and OS metadata
 .DS_Store
 Thumbs.db

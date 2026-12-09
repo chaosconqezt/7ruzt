@@ -5,7 +5,7 @@
 .DESCRIPTION
     Скачивает официальный архив с github.com/ip7z/7zip, распаковывает его во
     временную папку (в систему ничего не ставится), копирует нужные файлы,
-    сверяет SHA-256 и обновляет manifest.json + VERSION.
+    сверяет SHA-256 и обновляет manifest.json.
 
     windows-x64: NSIS-установщик открывается как архив, берём 7z.exe + 7z.dll.
     linux-x64:   tar.xz, берём единственный статический бинарь 7zz.
@@ -153,7 +153,6 @@ try {
     foreach ($file in $files) {
         Copy-Item -LiteralPath (Join-Path $staged $file) -Destination $targetDir -Force
     }
-    Write-TextNoBom (Join-Path $targetDir "VERSION") $Version
 
     # Снимаем Mark of the Web, если он появился: Windows может отказаться запускать
     # помеченный exe. У нас такие потоки не наблюдались, но защита дешёвая.

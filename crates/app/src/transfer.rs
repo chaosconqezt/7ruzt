@@ -2106,6 +2106,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.picker_scroll.set_offset(point(px(0.), px(0.)));
         // Фокус забираем у поля ввода под диалогом: иначе набор текста уходил
         // бы в невидимое поле, пока открыто дерево.
         window.focus(&self.focus, cx);

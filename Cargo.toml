@@ -6,18 +6,13 @@ members = ["crates/core", "crates/cli", "crates/app"]
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.100.1"
-license = "Дом пустой, живите кто хочет!"
 
 [workspace.dependencies]
 # Один крейт — весь UI-стек. Версия одна на всю семью.
-# Выше 0.10 поднять нельзя: native-theme-gpui жёстко требует gpui-kit
-# `^0.10`/gpui-component `^0.10` (для 0.x это `<0.11`), и с китом 0.12
-# получились бы два разных `Theme`.
-gpui-kit = "0.10.0"
-# Тема из системных настроек: палитра, типографика, радиусы, focus и shadow.
-# Читает оформление ОС сам, без локального крейта семейства. 0.8 — последняя
-# версия коннектора, работает на модели native-theme 0.8.
-native-theme-gpui = { version = "0.8.0", features = ["native"] }
+gpui-kit = "0.12.0"
+# Семейная тема: палитра, типографика, плотность, радиусы, focus и shadow.
+# Локальный крейт семейства; читает оформление ОС и ставит тему в gpui-kit.
+gpui-kit-theme = { path = "../gpui-kit-theme" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

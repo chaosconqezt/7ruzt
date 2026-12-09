@@ -82,9 +82,14 @@ fn main() -> ExitCode {
     }
 }
 
+#[derive(Debug, Default)]
+struct ToolInfoArgs {
+    exe_dir: Option<PathBuf>,
+}
+
 /// `tool-info [--exe-dir <папка>]`
-fn tool_info(args: &[String]) -> Result<ExitCode, String> {
-    let mut exe_dir: Option<PathBuf> = None;
+fn parse_tool_info_args(args: &[String]) -> Result<ToolInfoArgs, String> {
+    let mut parsed = ToolInfoArgs::default();
     let mut index = 0;
 
     while index < args.len() {
@@ -94,14 +99,19 @@ fn tool_info(args: &[String]) -> Result<ExitCode, String> {
                 let value = args
                     .get(index)
                     .ok_or_else(|| "флаг --exe-dir требует путь".to_string())?;
-                exe_dir = Some(PathBuf::from(value));
+                parsed.exe_dir = Some(PathBuf::from(value));
             }
             other => return Err(format!("неизвестный флаг: {other}")),
         }
         index += 1;
     }
 
-    let locator = match exe_dir {
+    Ok(parsed)
+}
+
+fn tool_info(args: &[String]) -> Result<ExitCode, String> {
+    let parsed = parse_tool_info_args(args)?;
+    let locator = match parsed.exe_dir {
         Some(dir) => Locator::with_exe_dir(dir),
         None => Locator::for_current_exe().map_err(|err| err.to_string())?,
     };
@@ -150,9 +160,16 @@ fn tool_info(args: &[String]) -> Result<ExitCode, String> {
     }
 }
 
-/// `list <путь> [--sort name|type|size|modified|created] [--desc]` — каталог или архив, без GUI.
-fn list_path(args: &[String]) -> Result<ExitCode, String> {
-    let mut target: Option<String> = None;
+#[derive(Debug)]
+struct ListArgs {
+    target: PathBuf,
+    sort_key: archiver_core::SortKey,
+    descending: bool,
+}
+
+/// `list <путь> [--sort name|type|size|modified|created] [--desc]`
+fn parse_list_args(args: &[String]) -> Result<ListArgs, String> {
+    let mut target: Option<PathBuf> = None;
     let mut sort_key = archiver_core::SortKey::Name;
     let mut descending = false;
 
@@ -168,14 +185,27 @@ fn list_path(args: &[String]) -> Result<ExitCode, String> {
                     if target.is_some() {
                         return Err("для list укажи только один путь".to_string());
                     }
-                    target = Some(other.to_string());
+                    target = Some(PathBuf::from(other));
                 }
             }
         }
     }
 
     let target = target.ok_or_else(|| "укажи путь: файл архива или каталог".to_string())?;
-    let path = PathBuf::from(target);
+    Ok(ListArgs {
+        target,
+        sort_key,
+        descending,
+    })
+}
+
+/// `list <путь> [--sort name|type|size|modified|created] [--desc]` — каталог или архив, без GUI.
+fn list_path(args: &[String]) -> Result<ExitCode, String> {
+    let ListArgs {
+        target: path,
+        sort_key,
+        descending,
+    } = parse_list_args(args)?;
     if !path.is_dir() && sort_key == archiver_core::SortKey::Created {
         return Err("сортировка по Created недоступна для архивов".to_string());
     }
@@ -239,18 +269,22 @@ fn parse_sort_key(raw: &str) -> Result<archiver_core::SortKey, String> {
     }
 }
 
-/// `extract <архив> <куда> [--password=…] [--skip-existing|--overwrite] [--verbose] [--cancel-after-ms=N]`
-///
-/// Печатает прогресс в stdout: проценты и, с `--verbose`, имена файлов.
-/// `--cancel-after-ms` — для проверки отмены: через N мс операция убивается.
-fn extract_archive(args: &[String]) -> Result<ExitCode, String> {
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+#[derive(Debug)]
+struct ExtractArgs {
+    archive: PathBuf,
+    destination: PathBuf,
+    password: Option<String>,
+    overwrite: archiver_core::Overwrite,
+    verbose: bool,
+    cancel_after_ms: Option<u64>,
+}
 
+/// Разбирает аргументы `extract`, не трогая диск и 7-Zip.
+fn parse_extract_args(args: &[String]) -> Result<ExtractArgs, String> {
     let mut archive: Option<PathBuf> = None;
     let mut destination: Option<PathBuf> = None;
     let mut password: Option<String> = None;
-    let mut overwrite_existing = false;
+    let mut overwrite = archiver_core::Overwrite::Skip;
     let mut verbose = false;
     let mut cancel_after_ms: Option<u64> = None;
 
@@ -260,9 +294,9 @@ fn extract_archive(args: &[String]) -> Result<ExitCode, String> {
         } else if let Some(value) = arg.strip_prefix("--cancel-after-ms=") {
             cancel_after_ms = Some(value.parse().map_err(|_| "плохое число мс")?);
         } else if arg == "--skip-existing" {
-            overwrite_existing = false;
+            overwrite = archiver_core::Overwrite::Skip;
         } else if arg == "--overwrite" {
-            overwrite_existing = true;
+            overwrite = archiver_core::Overwrite::All;
         } else if arg == "--verbose" {
             verbose = true;
         } else if arg.starts_with("--") {
@@ -276,8 +310,32 @@ fn extract_archive(args: &[String]) -> Result<ExitCode, String> {
         }
     }
 
-    let archive = archive.ok_or_else(|| "укажи архив".to_string())?;
-    let destination = destination.ok_or_else(|| "укажи, куда распаковывать".to_string())?;
+    Ok(ExtractArgs {
+        archive: archive.ok_or_else(|| "укажи архив".to_string())?,
+        destination: destination.ok_or_else(|| "укажи, куда распаковывать".to_string())?,
+        password,
+        overwrite,
+        verbose,
+        cancel_after_ms,
+    })
+}
+
+/// `extract <архив> <куда> [--password=…] [--skip-existing|--overwrite] [--verbose] [--cancel-after-ms=N]`
+///
+/// Печатает прогресс в stdout: проценты и, с `--verbose`, имена файлов.
+/// `--cancel-after-ms` — для проверки отмены: через N мс операция убивается.
+fn extract_archive(args: &[String]) -> Result<ExitCode, String> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let ExtractArgs {
+        archive,
+        destination,
+        password,
+        overwrite,
+        verbose,
+        cancel_after_ms,
+    } = parse_extract_args(args)?;
 
     let locator = Locator::for_current_exe().map_err(|err| err.to_string())?;
     let tool = locator.resolve().map_err(|err| {
@@ -289,11 +347,7 @@ fn extract_archive(args: &[String]) -> Result<ExitCode, String> {
 
     let mut request = archiver_core::ExtractRequest::new(&archive, &destination);
     request.password = password;
-    request.overwrite = if overwrite_existing {
-        archiver_core::Overwrite::All
-    } else {
-        archiver_core::Overwrite::Skip
-    };
+    request.overwrite = overwrite;
 
     let cancelled = Arc::new(AtomicBool::new(false));
     if let Some(ms) = cancel_after_ms {
@@ -359,11 +413,21 @@ fn extract_archive(args: &[String]) -> Result<ExitCode, String> {
     }
 }
 
-/// `create <куда.7z> <что…> [--level=N] [--no-solid] [--password=…] [--encrypt-names] [--volume=…]`
-fn create_archive(args: &[String]) -> Result<ExitCode, String> {
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+#[derive(Debug)]
+struct CreateArgs {
+    destination: PathBuf,
+    sources: Vec<PathBuf>,
+    level: archiver_core::Level,
+    block_size: archiver_core::BlockSize,
+    password: Option<String>,
+    encrypt_names: bool,
+    volume: Option<String>,
+    update_existing: bool,
+    verbose: bool,
+}
 
+/// Разбирает аргументы `create`, не трогая диск и 7-Zip.
+fn parse_create_args(args: &[String]) -> Result<CreateArgs, String> {
     let mut destination: Option<PathBuf> = None;
     let mut sources: Vec<PathBuf> = Vec::new();
     let mut level = archiver_core::Level::NORMAL;
@@ -408,6 +472,36 @@ fn create_archive(args: &[String]) -> Result<ExitCode, String> {
     if sources.is_empty() {
         return Err("укажи хотя бы один файл или каталог".to_string());
     }
+    Ok(CreateArgs {
+        destination,
+        sources,
+        level,
+        block_size,
+        password,
+        encrypt_names,
+        volume,
+        update_existing,
+        verbose,
+    })
+}
+
+/// `create <куда.7z> <что…> [--level=N] [--no-solid] [--password=…] [--encrypt-names] [--volume=…]`
+fn create_archive(args: &[String]) -> Result<ExitCode, String> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let CreateArgs {
+        destination,
+        sources,
+        level,
+        block_size,
+        password,
+        encrypt_names,
+        volume,
+        update_existing,
+        verbose,
+    } = parse_create_args(args)?;
+
     if destination.exists() && !update_existing {
         return Err(format!(
             "архив уже существует: {}; для намеренного обновления добавь --update-existing",
@@ -487,13 +581,16 @@ fn create_archive(args: &[String]) -> Result<ExitCode, String> {
         }
     }
 }
-/// `test <архив> [--password=…] [--verbose] [--cancel-after-ms=N]`
-///
-/// `--cancel-after-ms` — для проверки отмены: через N мс операция убивается.
-fn test_archive(args: &[String]) -> Result<ExitCode, String> {
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+#[derive(Debug)]
+struct TestArgs {
+    archive: PathBuf,
+    password: Option<String>,
+    verbose: bool,
+    cancel_after_ms: Option<u64>,
+}
 
+/// Разбирает аргументы `test`, не трогая диск и 7-Zip.
+fn parse_test_args(args: &[String]) -> Result<TestArgs, String> {
     let mut archive: Option<PathBuf> = None;
     let mut password: Option<String> = None;
     let mut verbose = false;
@@ -515,7 +612,27 @@ fn test_archive(args: &[String]) -> Result<ExitCode, String> {
         }
     }
 
-    let archive = archive.ok_or_else(|| "укажи архив".to_string())?;
+    Ok(TestArgs {
+        archive: archive.ok_or_else(|| "укажи архив".to_string())?,
+        password,
+        verbose,
+        cancel_after_ms,
+    })
+}
+
+/// `test <архив> [--password=…] [--verbose] [--cancel-after-ms=N]`
+///
+/// `--cancel-after-ms` — для проверки отмены: через N мс операция убивается.
+fn test_archive(args: &[String]) -> Result<ExitCode, String> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let TestArgs {
+        archive,
+        password,
+        verbose,
+        cancel_after_ms,
+    } = parse_test_args(args)?;
 
     let locator = Locator::for_current_exe().map_err(|err| err.to_string())?;
     let tool = locator.resolve().map_err(|err| {
@@ -594,10 +711,14 @@ fn test_archive(args: &[String]) -> Result<ExitCode, String> {
     }
 }
 
-/// `hash <что…> [--algo=sha256]` — контрольные суммы через `7z h`.
-/// Алгоритмы: crc32, crc64, xxh64, md5, sha1, sha256, sha384, sha512, sha3-256,
-/// blake2sp, `*` (все сразу). По умолчанию sha256.
-fn hash_paths(args: &[String]) -> Result<ExitCode, String> {
+#[derive(Debug)]
+struct HashArgs {
+    paths: Vec<PathBuf>,
+    algorithm: archiver_core::HashAlgorithm,
+}
+
+/// Разбирает аргументы `hash`, не трогая диск и 7-Zip.
+fn parse_hash_args(args: &[String]) -> Result<HashArgs, String> {
     use archiver_core::HashAlgorithm;
 
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -629,6 +750,14 @@ fn hash_paths(args: &[String]) -> Result<ExitCode, String> {
     if paths.is_empty() {
         return Err("укажи файлы или каталоги".to_string());
     }
+    Ok(HashArgs { paths, algorithm })
+}
+
+/// `hash <что…> [--algo=sha256]` — контрольные суммы через `7z h`.
+/// Алгоритмы: crc32, crc64, xxh64, md5, sha1, sha256, sha384, sha512, sha3-256,
+/// blake2sp, `*` (все сразу). По умолчанию sha256.
+fn hash_paths(args: &[String]) -> Result<ExitCode, String> {
+    let HashArgs { paths, algorithm } = parse_hash_args(args)?;
 
     let locator = Locator::for_current_exe().map_err(|err| err.to_string())?;
     let tool = locator.resolve().map_err(|err| {
@@ -684,4 +813,222 @@ fn usage() {
          7-Zip берётся только из поставки — бинарник лежит рядом с программой.\n\
          `PATH` не опрашивается."
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(raw: &str) -> Vec<String> {
+        raw.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn tool_info_reads_exe_dir() {
+        let parsed = parse_tool_info_args(&args("--exe-dir C:\\bin")).unwrap();
+        assert_eq!(
+            parsed.exe_dir.as_deref(),
+            Some(std::path::Path::new("C:\\bin"))
+        );
+    }
+
+    #[test]
+    fn tool_info_rejects_missing_exe_dir_value() {
+        let error = parse_tool_info_args(&args("--exe-dir")).unwrap_err();
+        assert!(error.contains("требует путь"), "{error}");
+    }
+
+    #[test]
+    fn tool_info_rejects_unknown_flag() {
+        let error = parse_tool_info_args(&args("--nope")).unwrap_err();
+        assert!(error.contains("неизвестный флаг"), "{error}");
+    }
+
+    #[test]
+    fn list_defaults_to_name_ascending() {
+        let parsed = parse_list_args(&args("dir")).unwrap();
+        assert_eq!(parsed.target, PathBuf::from("dir"));
+        assert_eq!(parsed.sort_key, archiver_core::SortKey::Name);
+        assert!(!parsed.descending);
+    }
+
+    #[test]
+    fn list_parses_sort_and_desc() {
+        let parsed = parse_list_args(&args("dir --sort=size --desc")).unwrap();
+        assert_eq!(parsed.sort_key, archiver_core::SortKey::Size);
+        assert!(parsed.descending);
+    }
+
+    #[test]
+    fn list_rejects_a_second_path() {
+        let error = parse_list_args(&args("a b")).unwrap_err();
+        assert!(error.contains("только один путь"), "{error}");
+    }
+
+    #[test]
+    fn list_rejects_unknown_flag() {
+        let error = parse_list_args(&args("a --nope")).unwrap_err();
+        assert!(error.contains("неизвестный флаг"), "{error}");
+    }
+
+    #[test]
+    fn sort_key_accepts_every_column() {
+        for (raw, expected) in [
+            ("name", archiver_core::SortKey::Name),
+            ("type", archiver_core::SortKey::Type),
+            ("size", archiver_core::SortKey::Size),
+            ("modified", archiver_core::SortKey::Modified),
+            ("created", archiver_core::SortKey::Created),
+        ] {
+            assert_eq!(parse_sort_key(raw).unwrap(), expected);
+        }
+        let error = parse_sort_key("nope").unwrap_err();
+        assert!(error.contains("неизвестная колонка"), "{error}");
+    }
+
+    #[test]
+    fn extract_defaults_to_skip() {
+        let parsed = parse_extract_args(&args("a.7z out")).unwrap();
+        assert_eq!(parsed.archive, PathBuf::from("a.7z"));
+        assert_eq!(parsed.destination, PathBuf::from("out"));
+        assert_eq!(parsed.overwrite, archiver_core::Overwrite::Skip);
+        assert!(!parsed.verbose);
+        assert!(parsed.password.is_none());
+        assert!(parsed.cancel_after_ms.is_none());
+    }
+
+    #[test]
+    fn extract_reads_flags() {
+        let parsed = parse_extract_args(&args(
+            "a.7z out --overwrite --verbose --password=pw --cancel-after-ms=250",
+        ))
+        .unwrap();
+        assert_eq!(parsed.overwrite, archiver_core::Overwrite::All);
+        assert!(parsed.verbose);
+        assert_eq!(parsed.password.as_deref(), Some("pw"));
+        assert_eq!(parsed.cancel_after_ms, Some(250));
+    }
+
+    #[test]
+    fn extract_password_keeps_equals_signs() {
+        let parsed = parse_extract_args(&args("a.7z out --password=a=b")).unwrap();
+        assert_eq!(parsed.password.as_deref(), Some("a=b"));
+    }
+
+    #[test]
+    fn extract_rejects_bad_cancel_delay() {
+        let error = parse_extract_args(&args("a.7z out --cancel-after-ms=soon")).unwrap_err();
+        assert!(error.contains("плохое число мс"), "{error}");
+    }
+
+    #[test]
+    fn extract_requires_a_destination() {
+        let error = parse_extract_args(&args("a.7z")).unwrap_err();
+        assert!(error.contains("куда распаковывать"), "{error}");
+    }
+
+    #[test]
+    fn extract_rejects_extra_argument() {
+        let error = parse_extract_args(&args("a.7z out another")).unwrap_err();
+        assert!(error.contains("лишний аргумент"), "{error}");
+    }
+
+    #[test]
+    fn extract_rejects_unknown_flag() {
+        let error = parse_extract_args(&args("a.7z out --nope")).unwrap_err();
+        assert!(error.contains("неизвестный флаг"), "{error}");
+    }
+
+    #[test]
+    fn create_reads_sources_and_flags() {
+        let parsed = parse_create_args(&args(
+            "out.7z src1 src2 --level=9 --no-solid --encrypt-names --update-existing \
+             --volume=100m --password=pw --verbose",
+        ))
+        .unwrap();
+        assert_eq!(parsed.destination, PathBuf::from("out.7z"));
+        assert_eq!(
+            parsed.sources,
+            [PathBuf::from("src1"), PathBuf::from("src2")]
+        );
+        assert_eq!(parsed.level.value(), 9);
+        assert_eq!(parsed.block_size, archiver_core::BlockSize::Off);
+        assert!(parsed.encrypt_names);
+        assert!(parsed.update_existing);
+        assert!(parsed.verbose);
+        assert_eq!(parsed.volume.as_deref(), Some("100m"));
+        assert_eq!(parsed.password.as_deref(), Some("pw"));
+    }
+
+    #[test]
+    fn create_limits_level_to_zero_through_nine() {
+        assert_eq!(
+            parse_create_args(&args("o.7z src --level=0"))
+                .unwrap()
+                .level
+                .value(),
+            0
+        );
+        let error = parse_create_args(&args("o.7z src --level=10")).unwrap_err();
+        assert!(error.contains("0…9"), "{error}");
+    }
+
+    #[test]
+    fn create_rejects_non_numeric_level() {
+        let error = parse_create_args(&args("o.7z src --level=fast")).unwrap_err();
+        assert!(error.contains("0…9"), "{error}");
+    }
+
+    #[test]
+    fn create_requires_a_source() {
+        let error = parse_create_args(&args("out.7z")).unwrap_err();
+        assert!(error.contains("хотя бы один"), "{error}");
+    }
+
+    #[test]
+    fn create_rejects_unknown_flag() {
+        let error = parse_create_args(&args("out.7z src --nope")).unwrap_err();
+        assert!(error.contains("неизвестный флаг"), "{error}");
+    }
+
+    #[test]
+    fn test_command_requires_exactly_one_archive() {
+        assert_eq!(
+            parse_test_args(&args("a.7z")).unwrap().archive,
+            PathBuf::from("a.7z")
+        );
+        let error = parse_test_args(&args("a.7z b.7z")).unwrap_err();
+        assert!(error.contains("лишний аргумент"), "{error}");
+        let error = parse_test_args(&[]).unwrap_err();
+        assert!(error.contains("укажи архив"), "{error}");
+    }
+
+    #[test]
+    fn hash_defaults_to_sha256() {
+        let parsed = parse_hash_args(&args("one two")).unwrap();
+        assert_eq!(parsed.algorithm, archiver_core::HashAlgorithm::Sha256);
+        assert_eq!(parsed.paths, [PathBuf::from("one"), PathBuf::from("two")]);
+    }
+
+    #[test]
+    fn hash_is_case_insensitive_and_knows_all() {
+        assert_eq!(
+            parse_hash_args(&args("file --algo=SHA256"))
+                .unwrap()
+                .algorithm,
+            archiver_core::HashAlgorithm::Sha256
+        );
+        assert_eq!(
+            parse_hash_args(&args("file --algo=*")).unwrap().algorithm,
+            archiver_core::HashAlgorithm::All
+        );
+    }
+
+    #[test]
+    fn hash_rejects_unknown_algorithm_and_empty_list() {
+        let error = parse_hash_args(&args("file --algo=nope")).unwrap_err();
+        assert!(error.contains("неизвестный алгоритм"), "{error}");
+        let error = parse_hash_args(&[]).unwrap_err();
+        assert!(error.contains("укажи файлы"), "{error}");
+    }
 }

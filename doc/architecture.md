@@ -163,6 +163,6 @@ start_job(...)  ──spawn──▶   create/extract/test/copy → send(Progres
 
 ```powershell
 cargo fmt --all --check
-cargo clippy --workspace --offline --all-targets -- -D warnings
-cargo test --workspace --offline
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
 ```

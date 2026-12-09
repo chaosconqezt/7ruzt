@@ -100,6 +100,10 @@ pub(crate) struct MainWindow {
     pub(crate) notice: Option<String>,
     /// Открытый модальный диалог: создание, извлечение, проверка и прочее.
     pub(crate) modal: Option<Modal>,
+    /// Independent family dialog scroll positions for nested layers.
+    pub(crate) modal_scroll: ScrollHandle,
+    pub(crate) picker_scroll: ScrollHandle,
+    pub(crate) progress_scroll: ScrollHandle,
     /// Поле адреса каждой панели. Оно смонтировано всегда, как в 7-Zip FM:
     /// подмена «кнопка → поле» при клике сдвигала текст и выделяла весь путь.
     pub(crate) address_inputs: [Option<Entity<InputState>>; 2],
@@ -176,6 +180,9 @@ impl MainWindow {
             job_task: None,
             notice: None,
             modal: None,
+            modal_scroll: ScrollHandle::new(),
+            picker_scroll: ScrollHandle::new(),
+            progress_scroll: ScrollHandle::new(),
             address_inputs: [None, None],
             address_edit: None,
             address_dropdown: None,
@@ -198,17 +205,16 @@ impl MainWindow {
             font_scale,
             theme_subscription: None,
         };
-        // Уже есть окно — уточняем системную тему по `window.appearance()`:
-        // на Linux оформление платформы до открытия окна может быть ещё
-        // неизвестно, и старт получился бы светлым при тёмной ОС.
-        if this.theme_pref == ThemePreference::System {
-            theme::apply(ThemePreference::System, Some(&mut *window), cx);
-        }
+        // Уже есть окно — уточняем тему по `window.appearance()`: на Linux
+        // оформление платформы до открытия окна может быть ещё неизвестно, и
+        // старт получился бы светлым при тёмной ОС. Тот же вызов красит
+        // нативный заголовок окна под выбранную тему.
+        theme::apply(this.theme_pref, Some(&mut *window), cx);
         // «Системная» тема должна замечать переключение оформления в ОС, пока
         // окно открыто. Если человек выбрал явно светлую/тёмную — не трогаем.
         this.theme_subscription = Some(cx.observe_window_appearance(window, |this, window, cx| {
-            if this.theme_pref == ThemePreference::System {
-                theme::apply(ThemePreference::System, Some(window), cx);
+            if this.theme_pref.follows_system() {
+                theme::apply(this.theme_pref, Some(window), cx);
                 cx.notify();
             }
         }));
@@ -330,6 +336,7 @@ impl MainWindow {
             dialog.cancel.store(true, Ordering::Relaxed);
         }
         self.modal = None;
+        self.modal_scroll.set_offset(point(px(0.), px(0.)));
     }
 
     /// Enter в диалоге подтверждает то, что в нём открыто.
@@ -410,7 +417,7 @@ impl MainWindow {
             "{{\"active_panel\":{},\"two_panel\":{},\"theme\":{},\"font\":{},\"modal\":{},\"has_folder_picker\":{},\"has_rename\":{},\"rename_selection\":{},\"address_edit\":{},\"address_suggestions\":{},\"address_ghost\":{},\"address_value\":{},\"notice\":{},\"job\":{},\"done_progress\":{},\"panels\":[{},{}]}}",
             self.active_panel,
             self.two_panel,
-            json_str(self.theme_pref.as_str()),
+            json_str(self.theme_pref.id()),
             json_str(self.font_scale.as_str()),
             modal,
             self.folder_picker.is_some(),
@@ -862,6 +869,7 @@ impl MainWindow {
                         panel.loaded = true;
                         panel.clear_selection();
                         panel.rebuild_view();
+                        panel.active = (!panel.entries.is_empty()).then_some(0);
                         panel.scroll_to_top();
                         this.address_edit = None;
                         this.address_dropdown = None;

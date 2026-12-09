@@ -1,7 +1,7 @@
 //! Guards the single family typography and the compact control scale.
 //!
 //! The palette, type base, radii, focus and shadow belong to
-//! `native-theme-gpui`. A local `text_size(...)`, a raw `font_family`, or a
+//! `gpui-kit-theme`. A local `text_size(...)`, a raw `font_family`, or a
 //! control at the library's default size would quietly add a second type step
 //! next to the family one, so these tests fail on any such occurrence.
 //!
@@ -16,9 +16,10 @@ use std::path::{Path, PathBuf};
 const THEME_FILE: &str = "theme.rs";
 
 /// Explicit type steps that would introduce a second size next to `text_sm`
-/// (the family `TEXT` step). `text_sm` itself is the same 0.875 rem and stays.
+/// (the family `TEXT` step). `text_body` comes from the family theme.
 const SIZE_STEPS: &[&str] = &[
     ".text_xs(",
+    ".text_sm(",
     ".text_base(",
     ".text_lg(",
     ".text_xl(",
@@ -37,7 +38,6 @@ const FAMILY_OVERRIDES: &[&str] = &["font_family(\"", "font_family = \""];
 
 /// Constructors whose default typography is the library's medium step.
 const SIZED_CONTROLS: &[&str] = &[
-    "Button::new(",
     "Checkbox::new(",
     "Input::new(",
     "NumberInput::new(",
@@ -86,7 +86,7 @@ fn interface_has_one_text_token() {
 
     assert!(
         violations.is_empty(),
-        "stray typography outside theme.rs (use text_sm/text_body and the family font):\n{}",
+        "stray typography outside theme.rs (use text_body and the family font):\n{}",
         violations.join("\n")
     );
 }
@@ -293,4 +293,30 @@ fn skip_trivia(source: &[char], mut index: usize) -> usize {
         }
         return index;
     }
+}
+
+/// Family controls and non-animated operation states are mandatory in views.
+#[test]
+fn ui_uses_family_controls_and_no_loading_animations() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut violations = Vec::new();
+    for path in rust_files(&root) {
+        let source = fs::read_to_string(&path).expect("read UI source");
+        for needle in [
+            "Button::new(",
+            "GroupBox::new(",
+            "Toolbar::new(",
+            "StatusBar::new(",
+            "Spinner::new(",
+            "Skeleton::new(",
+            ".rounded_full(",
+        ] {
+            push_hits(&path, &source, needle, &mut violations);
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "non-family controls or loading animation:\n{}",
+        violations.join("\n")
+    );
 }

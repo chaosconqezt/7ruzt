@@ -199,6 +199,9 @@ impl MainWindow {
                                 };
                             }
                             panel.rebuild_view();
+                            // A cursor is not a mark: keep selection empty but
+                            // give a freshly opened nonempty panel a keyboard row.
+                            panel.active = (!panel.entries.is_empty()).then_some(0);
                             true
                         }
                         Err(err) => {
@@ -670,6 +673,15 @@ impl MainWindow {
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => this.submit_rename(cx, false),
             InputEvent::Blur => this.submit_rename(cx, true),
+            InputEvent::Change => {
+                // Ошибка относилась к прежнему тексту — снимаем, как только
+                // человек начал исправлять имя.
+                if let Some(edit) = this.rename.as_mut()
+                    && edit.error.take().is_some()
+                {
+                    cx.notify();
+                }
+            }
             _ => {}
         })
         .detach();
@@ -684,6 +696,7 @@ impl MainWindow {
             original: name,
             source,
             input,
+            error: None,
         });
     }
 
@@ -754,16 +767,18 @@ impl MainWindow {
         input.update(cx, |state, cx| state.set_selected_range(next, cx));
     }
 
-    /// Завершает переименование в строке. Ошибку возвращаем в статус-бар:
-    /// встроенного поля для красной строки в строке списка нет.
+    /// Завершает переименование в строке. Ошибку храним в самом `RenameEdit`
+    /// и показываем строкой над списком: поле остаётся редактируемым, а
+    /// сообщение не затирается следующим уведомлением статус-бара.
     ///
     /// `via_blur` — сохранение кликом мимо поля: только такой клик должен
     /// проглотить следующее нажатие (индекс строки относится к прежнему списку).
     /// После Enter глотать нечего, а фокус возвращаем списку.
     pub(crate) fn submit_rename(&mut self, cx: &mut Context<Self>, via_blur: bool) {
-        let Some(edit) = self.rename.take() else {
+        let Some(mut edit) = self.rename.take() else {
             return;
         };
+        edit.error = None;
 
         let name = edit.input.read(cx).value().trim().to_string();
         if name == edit.original {
@@ -773,7 +788,7 @@ impl MainWindow {
             return;
         }
         if let Err(err) = check_name(&name) {
-            self.notice = Some(format!("{err}: {name}"));
+            edit.error = Some(format!("{err}: {name}"));
             // Поле не бросаем: набранное имя должно остаться editable.
             self.rename = Some(edit);
             return;
@@ -801,7 +816,7 @@ impl MainWindow {
                 });
             }
             Err(err) => {
-                self.notice = Some(format!("Не получилось: {}", fs_error(&err)));
+                edit.error = Some(format!("Не получилось: {}", fs_error(&err)));
                 self.rename = Some(edit);
             }
         }

@@ -1,22 +1,22 @@
 use crate::prelude::*;
 
 impl MainWindow {
-    pub(crate) fn notice_overlay(&self, text: &str, cx: &mut Context<Self>) -> AnyElement {
-        let c = Colors::new(cx.theme());
+    pub(crate) fn notice_overlay(
+        &self,
+        text: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
         let copy = text.to_string();
         let body = div()
             .id("notice-text")
             .max_h(px(360.))
             .overflow_y_scroll()
-            .px_4()
-            .py_3()
             .whitespace_normal()
             .child(text.to_string());
-        let footer = h_flex()
-            .justify_end()
-            .gap_2()
-            .px_3()
-            .py_2()
+        let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(
                 dialog_button(cx, "notice-copy", "Копировать").on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
@@ -40,42 +40,44 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.modal_scroll,
             ),
         )
         .into_any_element()
     }
 
-    pub(crate) fn extract_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn extract_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(Modal::Extract(dialog)) = &self.modal else {
             return div().into_any_element();
         };
 
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
         let subfolder = dialog.subfolder;
         let show_password = dialog.show_password;
         let title = "Распаковать";
 
         let body = v_flex()
-            .px_4()
-            .py_3()
             .gap_2()
-            .child(div().text_sm().child("Распаковать в:"))
+            .child(div().text_body().child("Распаковать в:"))
             .child(
                 h_flex()
                     .items_center()
                     .gap_2()
+                    .child(div().flex_1().min_w(px(0.)).child(framed_input(
+                        cx,
+                        window,
+                        &dialog.destination,
+                        false,
+                    )))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(control_input(cx, &dialog.destination).w_full()),
-                    )
-                    .child(dialog_button(cx, "extract-pick", "…").on_click(cx.listener(
-                        |this, _event, window, cx| {
-                            this.open_picker(PickerTarget::Extract, window, cx);
-                            cx.notify();
-                        },
-                    ))),
+                        gpui_kit_theme::controls::text_button("extract-pick", "…").on_click(
+                            cx.listener(|this, _event, window, cx| {
+                                this.open_picker(PickerTarget::Extract, window, cx);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
             )
             // Галочка с именем архива: добавляет подпапку к пути — как «rox\»
             // в 7-Zip. Поле выше остаётся базовой папкой.
@@ -100,11 +102,11 @@ impl MainWindow {
                             .flex_1()
                             .min_w(px(0.))
                             .gap_1()
-                            .child(div().text_sm().child("Пути к файлам:"))
+                            .child(div().text_body().child("Пути к файлам:"))
                             .child(
                                 Select::new(&dialog.paths_select)
                                     .control_size()
-                                    .native_text(cx, geometry::select)
+                                    .text_body()
                                     .w_full(),
                             )
                             .child(
@@ -118,11 +120,11 @@ impl MainWindow {
                                          дублирующей папки верхнего уровня",
                                     ),
                             )
-                            .child(div().mt_1().text_sm().child("Режим перезаписи:"))
+                            .child(div().mt_1().text_body().child("Режим перезаписи:"))
                             .child(
                                 Select::new(&dialog.overwrite_select)
                                     .control_size()
-                                    .native_text(cx, geometry::select)
+                                    .text_body()
                                     .w_full(),
                             ),
                     )
@@ -131,8 +133,8 @@ impl MainWindow {
                             .flex_1()
                             .min_w(px(0.))
                             .gap_1()
-                            .child(div().text_sm().child("Пароль"))
-                            .child(control_input(cx, &dialog.password).w_full())
+                            .child(div().text_body().child("Пароль"))
+                            .child(framed_input(cx, window, &dialog.password, false))
                             .child(
                                 Checkbox::new("ex-show-pass")
                                     .control_size()
@@ -171,22 +173,18 @@ impl MainWindow {
                     .child(error.clone())
             }));
 
-        let footer = h_flex()
-            .justify_end()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(c.border)
-            .child(dialog_button(cx, "ex-ok", "OK").on_click(cx.listener(
-                |this, _event, window, cx| {
-                    this.submit_extract(cx);
-                    if this.modal.is_none() {
-                        window.focus(&this.focus, cx);
-                    }
-                    cx.notify();
-                },
-            )))
+        let footer = gpui_kit_theme::dialog::footer(&c.palette)
+            .child(
+                dialog_button(cx, "ex-ok", "OK")
+                    .primary()
+                    .on_click(cx.listener(|this, _event, window, cx| {
+                        this.submit_extract(cx);
+                        if this.modal.is_none() {
+                            window.focus(&this.focus, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
             .child(
                 dialog_button(cx, "ex-cancel", "Отмена").on_click(cx.listener(
                     |this, _event, window, cx| {
@@ -207,42 +205,42 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.modal_scroll,
             ),
         )
         .into_any_element()
     }
 
     /// Диалог проверки: нужен только для архива с зашифрованным содержимым.
-    pub(crate) fn test_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn test_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(Modal::Test(dialog)) = &self.modal else {
             return div().into_any_element();
         };
 
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
 
         let body = v_flex()
-            .px_4()
-            .py_3()
             .gap_2()
             .child(
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(DIALOG_LABEL_W)).text_sm().child("Архив:"))
+                    .child(div().w(px(DIALOG_LABEL_W)).text_body().child("Архив:"))
                     .child(
                         div()
                             .flex_1()
-                            .text_sm()
+                            .text_body()
                             .text_color(c.muted)
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .child(dialog.archive.display().to_string()),
                     ),
             )
-            .child(self.dialog_row("Пароль:", control_input(cx, &dialog.password).w_full()))
+            .child(self.dialog_row("Пароль:", framed_input(cx, window, &dialog.password, false)))
             .child(
                 div()
-                    .text_sm()
+                    .text_body()
                     .text_color(c.muted)
                     .whitespace_normal()
                     .child(
@@ -260,25 +258,19 @@ impl MainWindow {
                     .gap_1()
                     .border_1()
                     .border_color(c.border)
-                    .rounded_sm()
-                    .child(div().text_sm().text_color(c.muted).child("Ограничения:"))
+                    .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
+                    .child(div().text_body().text_color(c.muted).child("Ограничения:"))
                     .child(Self::impossible_row("Пауза: приостановка процесса", &c)),
             );
 
-        let footer = h_flex()
-            .justify_end()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(c.border)
+        let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(
-                dialog_button(cx, "test-ok", "Проверить").on_click(cx.listener(
-                    |this, _event, _window, cx| {
+                dialog_button(cx, "test-ok", "Проверить")
+                    .primary()
+                    .on_click(cx.listener(|this, _event, _window, cx| {
                         this.submit_test(cx);
                         cx.notify();
-                    },
-                )),
+                    })),
             )
             .child(
                 dialog_button(cx, "test-cancel", "Отмена").on_click(cx.listener(
@@ -299,6 +291,7 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.modal_scroll,
             ),
         )
         .into_any_element()
@@ -306,17 +299,22 @@ impl MainWindow {
 
     /// Итог проверки как в 7-Zip: маленькое окно со счётчиками и вердиктом.
     /// Открывается поверх закрывшегося окна прогресса; при отмене итогов нет.
-    pub(crate) fn test_result_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn test_result_overlay(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(Modal::TestResult(dialog)) = &self.modal else {
             return div().into_any_element();
         };
 
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
         let row = |label: &'static str, value: String| {
             h_flex()
                 .gap_2()
-                .child(div().w(px(70.)).flex_none().text_sm().child(label))
-                .child(div().text_sm().whitespace_nowrap().child(value))
+                .child(div().w(px(70.)).flex_none().text_body().child(label))
+                .child(div().text_body().whitespace_nowrap().child(value))
         };
         let bytes = |value: u64| format!("{} байтов : {}", value, human_size(value));
 
@@ -337,38 +335,31 @@ impl MainWindow {
 
         let verdict = if let Some(error) = &dialog.error {
             div()
-                .text_sm()
+                .text_body()
                 .text_color(c.error())
                 .whitespace_normal()
                 .child(error.clone())
         } else if !dialog.warnings.trim().is_empty() {
             div()
-                .text_sm()
+                .text_body()
                 .text_color(c.error())
                 .whitespace_normal()
                 .child(dialog.warnings.trim().to_string())
         } else {
-            div().text_sm().child("Ошибок не найдено")
+            div().text_body().child("Ошибок не найдено")
         };
 
-        let body = v_flex().px_4().py_3().gap_3().child(rows).child(verdict);
+        let body = v_flex().gap_3().child(rows).child(verdict);
 
-        let footer = h_flex()
-            .justify_end()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(c.border)
-            .child(
-                dialog_button(cx, "test-result-ok", "OK").on_click(cx.listener(
-                    |this, _event, window, cx| {
-                        this.close_modal();
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    },
-                )),
-            );
+        let footer = gpui_kit_theme::dialog::footer(&c.palette).child(
+            dialog_button(cx, "test-result-ok", "OK")
+                .primary()
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.close_modal();
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                })),
+        );
 
         dialog_layer(
             &c,
@@ -379,54 +370,48 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.modal_scroll,
             ),
         )
         .into_any_element()
     }
 
     /// Пароль для открытия файла из шифрованного архива (Enter/F3).
-    pub(crate) fn open_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn open_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(Modal::Open(dialog)) = &self.modal else {
             return div().into_any_element();
         };
 
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
 
         let body = v_flex()
-            .px_4()
-            .py_3()
             .gap_2()
             .child(
                 div()
-                    .text_sm()
+                    .text_body()
                     .text_color(c.muted)
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .child(dialog.archive.display().to_string()),
             )
-            .child(self.dialog_row("Пароль:", control_input(cx, &dialog.password).w_full()))
+            .child(self.dialog_row("Пароль:", framed_input(cx, window, &dialog.password, false)))
             .child(
                 div()
-                    .text_sm()
+                    .text_body()
                     .text_color(c.muted)
                     .whitespace_normal()
                     .child("Содержимое архива зашифровано: без пароля файл не извлечь."),
             );
 
-        let footer = h_flex()
-            .justify_end()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(c.border)
+        let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(
-                dialog_button(cx, "open-ok", "Открыть").on_click(cx.listener(
-                    |this, _event, _window, cx| {
+                dialog_button(cx, "open-ok", "Открыть")
+                    .primary()
+                    .on_click(cx.listener(|this, _event, _window, cx| {
                         this.submit_open_password(cx);
                         cx.notify();
-                    },
-                )),
+                    })),
             )
             .child(
                 dialog_button(cx, "open-cancel", "Отмена").on_click(cx.listener(
@@ -447,6 +432,7 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.modal_scroll,
             ),
         )
         .into_any_element()
@@ -454,12 +440,13 @@ impl MainWindow {
 
     /// «Контрольная сумма» как в 7-Zip: список файлов сверху, размер и суммы
     /// выбранного файла снизу. «Копировать» кладёт в буфер весь отчёт.
-    pub(crate) fn hash_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn hash_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(Modal::Hash(dialog)) = &self.modal else {
             return div().into_any_element();
         };
 
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
         let report = &dialog.report;
         let has_totals = report.files.len() > 1 && !report.totals.is_empty();
 
@@ -495,11 +482,11 @@ impl MainWindow {
                     div()
                         .w(px(80.))
                         .flex_none()
-                        .text_sm()
+                        .text_body()
                         .text_color(c.muted)
                         .child(label),
                 )
-                .child(div().text_sm().whitespace_nowrap().child(value))
+                .child(div().text_body().whitespace_nowrap().child(value))
         };
 
         let mut details = v_flex().gap_1();
@@ -520,19 +507,17 @@ impl MainWindow {
         // SHA-512 длиннее карточки, поэтому у деталей своя прокрутка по обеим
         // осям; список файлов прокручивается отдельно.
         let body = v_flex()
-            .px_4()
-            .py_3()
             .gap_2()
             .child(
                 v_flex()
                     .border_1()
                     .border_color(c.border)
-                    .rounded_sm()
+                    .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
                     .child(
                         div()
                             .px_2()
                             .py_1()
-                            .text_sm()
+                            .text_body()
                             .bg(c.header())
                             .border_b_1()
                             .border_color(c.border)
@@ -548,8 +533,7 @@ impl MainWindow {
                     .child(details),
             );
 
-        let footer = h_flex()
-            .items_center()
+        let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .justify_between()
             .px_3()
             .py_2()
@@ -571,12 +555,14 @@ impl MainWindow {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(dialog_button(cx, "hash-ok", "OK").on_click(cx.listener(
-                        |this, _event, _window, cx| {
-                            this.close_modal();
-                            cx.notify();
-                        },
-                    )))
+                    .child(
+                        dialog_button(cx, "hash-ok", "OK")
+                            .primary()
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.close_modal();
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         dialog_button(cx, "hash-cancel", "Отмена").on_click(cx.listener(
                             |this, _event, _window, cx| {
@@ -596,6 +582,7 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.modal_scroll,
             ),
         )
         .into_any_element()
@@ -619,7 +606,7 @@ impl MainWindow {
             .flex()
             .items_center()
             .px_2()
-            .text_sm()
+            .text_body()
             .whitespace_nowrap()
             .cursor_pointer()
             .when(selected, |row| row.bg(selected_bg))
@@ -636,42 +623,35 @@ impl MainWindow {
     }
 
     /// Однострочный диалог: имя папки/файла или новое имя.
-    pub(crate) fn prompt_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn prompt_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(Modal::Prompt(dialog)) = &self.modal else {
             return div().into_any_element();
         };
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
 
         let body = v_flex()
-            .px_4()
-            .py_3()
             .gap_2()
             .child(self.dialog_row(
                 dialog.action.label(),
-                control_input(cx, &dialog.input).w_full(),
+                framed_input(cx, window, &dialog.input, false),
             ))
             .children(dialog.error.clone().map(|text| {
                 div()
-                    .text_sm()
+                    .text_body()
                     .text_color(c.error())
                     .whitespace_normal()
                     .child(text)
             }));
 
-        let footer = h_flex()
-            .justify_end()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(c.border)
+        let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(
-                dialog_button(cx, "prompt-ok", dialog.action.button()).on_click(cx.listener(
-                    |this, _event, _window, cx| {
+                dialog_button(cx, "prompt-ok", dialog.action.button())
+                    .primary()
+                    .on_click(cx.listener(|this, _event, _window, cx| {
                         this.submit_prompt(cx);
                         cx.notify();
-                    },
-                )),
+                    })),
             )
             .child(
                 dialog_button(cx, "prompt-cancel", "Отмена").on_click(cx.listener(
@@ -692,17 +672,19 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.modal_scroll,
             ),
         )
         .into_any_element()
     }
 
     /// Диалог «Копировать в…» / «Переместить в…».
-    pub(crate) fn transfer_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn transfer_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(Modal::Transfer(dialog)) = &self.modal else {
             return div().into_any_element();
         };
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
         let overwrite = dialog.overwrite;
 
         let modes = RadioGroup::horizontal("transfer-mode")
@@ -725,84 +707,76 @@ impl MainWindow {
             .map(|path| path.display().to_string())
             .unwrap_or_default();
 
-        let body =
-            v_flex()
-                .px_4()
-                .py_3()
-                .gap_2()
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(c.muted)
-                                .child(format!("Объектов: {}", dialog.sources.len())),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(c.muted)
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .child(first),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().w(px(DIALOG_LABEL_W)).text_sm().child("Куда:"))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .child(control_input(cx, &dialog.destination).w_full()),
-                                )
-                                .child(dialog_button(cx, "transfer-pick", "…").on_click(
-                                    cx.listener(|this, _event, window, cx| {
+        let body = v_flex()
+            .gap_2()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_body()
+                            .text_color(c.muted)
+                            .child(format!("Объектов: {}", dialog.sources.len())),
+                    )
+                    .child(
+                        div()
+                            .text_body()
+                            .text_color(c.muted)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(first),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(DIALOG_LABEL_W)).text_body().child("Куда:"))
+                            .child(div().flex_1().min_w(px(0.)).child(framed_input(
+                                cx,
+                                window,
+                                &dialog.destination,
+                                false,
+                            )))
+                            .child(
+                                gpui_kit_theme::controls::text_button("transfer-pick", "…")
+                                    .on_click(cx.listener(|this, _event, window, cx| {
                                         this.open_picker(PickerTarget::Transfer, window, cx);
                                         cx.notify();
-                                    }),
-                                )),
-                        ),
-                )
-                .children(dialog.error.clone().map(|text| {
-                    div()
-                        .text_sm()
-                        .text_color(c.error())
-                        .whitespace_normal()
-                        .child(text)
-                }))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(DIALOG_LABEL_W))
-                                .text_sm()
-                                .child("При совпадении:"),
-                        )
-                        .child(modes),
-                );
-
-        let footer = h_flex()
-            .justify_end()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(c.border)
+                                    })),
+                            ),
+                    ),
+            )
+            .children(dialog.error.clone().map(|text| {
+                div()
+                    .text_body()
+                    .text_color(c.error())
+                    .whitespace_normal()
+                    .child(text)
+            }))
             .child(
-                dialog_button(cx, "transfer-ok", dialog.kind.button()).on_click(cx.listener(
-                    |this, _event, window, cx| {
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(DIALOG_LABEL_W))
+                            .text_body()
+                            .child("При совпадении:"),
+                    )
+                    .child(modes),
+            );
+
+        let footer = gpui_kit_theme::dialog::footer(&c.palette)
+            .child(
+                dialog_button(cx, "transfer-ok", dialog.kind.button())
+                    .primary()
+                    .on_click(cx.listener(|this, _event, window, cx| {
                         this.submit_transfer(cx);
                         if this.modal.is_none() {
                             window.focus(&this.focus, cx);
                         }
                         cx.notify();
-                    },
-                )),
+                    })),
             )
             .child(
                 dialog_button(cx, "transfer-cancel", "Отмена").on_click(cx.listener(
@@ -823,6 +797,7 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.modal_scroll,
             ),
         )
         .into_any_element()
@@ -831,18 +806,23 @@ impl MainWindow {
 // ── ui_dialog_picker ──
 impl MainWindow {
     /// Дерево выбора папки — как «Обзор папок» в 7-Zip.
-    pub(crate) fn folder_picker_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn folder_picker_overlay(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(picker) = &self.folder_picker else {
             return div().into_any_element();
         };
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
 
         // Строку рисуем сами (отступ, стрелка, подпись), всё остальное —
         // выделение, раскрытие, прокрутка, клик — делает `Tree` из кита.
         let tree_view = tree(
             &picker.tree,
             move |_index, entry, _selected, _window, cx| {
-                let c = Colors::new(cx.theme());
+                let c = Colors::new(cx);
                 let arrow = if entry.is_folder() {
                     if entry.is_expanded() { "▾" } else { "▸" }
                 } else {
@@ -867,16 +847,19 @@ impl MainWindow {
         .w_full();
 
         let body = v_flex()
-            .px_4()
-            .py_3()
             .gap_2()
-            .child(div().text_sm().text_color(c.muted).child("Укажите папку:"))
+            .child(
+                div()
+                    .text_body()
+                    .text_color(c.muted)
+                    .child("Укажите папку:"),
+            )
             .child(
                 div()
                     .w_full()
                     .border_1()
                     .border_color(c.border)
-                    .rounded_sm()
+                    .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
                     .overflow_hidden()
                     .child(tree_view),
             );
@@ -888,29 +871,25 @@ impl MainWindow {
             .map(|item| item.id.to_string())
             .unwrap_or_default();
 
-        let footer = h_flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(c.border)
+        let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .text_sm()
+                    .text_body()
                     .text_color(c.muted)
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .child(selected_text),
             )
-            .child(dialog_button(cx, "picker-ok", "ОК").on_click(cx.listener(
-                |this, _event, window, cx| {
-                    this.picker_ok(window, cx);
-                    cx.notify();
-                },
-            )))
+            .child(
+                dialog_button(cx, "picker-ok", "ОК")
+                    .primary()
+                    .on_click(cx.listener(|this, _event, window, cx| {
+                        this.picker_ok(window, cx);
+                        cx.notify();
+                    })),
+            )
             .child(
                 dialog_button(cx, "picker-cancel", "Отмена").on_click(cx.listener(
                     |this, _event, _window, cx| {
@@ -933,6 +912,7 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.picker_scroll,
             ),
         )
         .into_any_element()
@@ -948,7 +928,7 @@ impl MainWindow {
     /// 7z (`-bsp1`, `-bb1`), объём — из своего обхода, остальное считается из
     /// них. Точных цифр GUI 7-Zip (он берёт их через COM) у нас нет, поэтому
     /// «Осталось» и скорость помечены как оценки, а «Пауза» — «Y».
-    pub(crate) fn progress_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn progress_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(job) = self
             .job
             .as_ref()
@@ -957,7 +937,8 @@ impl MainWindow {
         else {
             return div().into_any_element();
         };
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
         let percent = job.percent;
         let finished = job.done_elapsed.is_some();
 
@@ -966,8 +947,8 @@ impl MainWindow {
                 .justify_between()
                 .items_center()
                 .gap_4()
-                .child(div().text_sm().text_color(c.muted).child(label))
-                .child(div().text_sm().child(value))
+                .child(div().text_body().text_color(c.muted).child(label))
+                .child(div().text_body().child(value))
         };
         let size = |value: Option<u64>| value.map(human).unwrap_or_else(|| "—".to_string());
 
@@ -1021,8 +1002,6 @@ impl MainWindow {
         }
 
         let body = v_flex()
-            .px_4()
-            .py_3()
             .gap_3()
             .child(
                 h_flex()
@@ -1036,10 +1015,10 @@ impl MainWindow {
                             .child(stat("Прошло:", elapsed, &c))
                             .child(stat("Осталось:", remaining, &c))
                             .child(stat("Файлов:", files, &c))
-                            .child(div().mt_2().text_sm().child(job.kind.action()))
+                            .child(div().mt_2().text_body().child(job.kind.action()))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_body()
                                     .text_color(c.muted)
                                     .whitespace_nowrap()
                                     .overflow_hidden()
@@ -1048,36 +1027,22 @@ impl MainWindow {
                     )
                     .child(right),
             )
-            .child(
-                ProgressBar::new("job-progress")
-                    .value(percent as f32)
-                    .color(c.success)
-                    .h(px(18.)),
-            );
+            .child(gpui_kit_theme::controls::progress_bar(
+                &gpui_kit_theme::active_palette(cx),
+                percent as f32 / 100.0,
+            ));
 
         let footer = if finished {
-            h_flex()
-                .justify_end()
-                .px_3()
-                .py_2()
-                .border_t_1()
-                .border_color(c.border)
-                .child(
-                    dialog_button(cx, "progress-close", "Закрыть").on_click(cx.listener(
-                        |this, _event, _window, cx| {
-                            this.done_job = None;
-                            cx.notify();
-                        },
-                    )),
-                )
+            gpui_kit_theme::dialog::footer(&c.palette).child(
+                dialog_button(cx, "progress-close", "Закрыть")
+                    .primary()
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.done_job = None;
+                        cx.notify();
+                    })),
+            )
         } else {
-            h_flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .border_t_1()
-                .border_color(c.border)
+            gpui_kit_theme::dialog::footer(&c.palette)
                 .child(
                     dialog_button(cx, "progress-bg", "Фоном").on_click(cx.listener(
                         |this, _event, window, cx| {
@@ -1103,20 +1068,12 @@ impl MainWindow {
 
         dialog_layer(
             &c,
-            dialog_card(
-                720.,
-                div().whitespace_nowrap().overflow_hidden().child(title),
-                div(),
-                body,
-                footer,
-                &c,
-            ),
+            dialog_card(720., title, div(), body, footer, &c, &self.progress_scroll),
         )
         .into_any_element()
     }
 }
 // ── ui_dialog_bench ──
-const MONO_FONT: &str = "Cascadia Mono";
 
 /// Ширина окна: три поля настроек сверху, блок частот справа, две таблицы.
 const BENCH_WIDTH: f32 = 780.;
@@ -1136,12 +1093,13 @@ impl MainWindow {
     /// 7z буферизует stdout в пайпе и отдаёт всё разом в конце, поэтому до
     /// `Done` показываем скелетоны: места под цифры уже размечены, и окно не
     /// прыгает, когда данные приходят.
-    pub(crate) fn bench_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn bench_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(Modal::Bench(dialog)) = &self.modal else {
             return div().into_any_element();
         };
 
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
         let running = dialog.running;
         let cancelled = dialog.cancelled;
         let error = dialog.error.clone();
@@ -1212,6 +1170,7 @@ impl MainWindow {
             let lines = raw.clone();
             let count = lines.len();
             let line_h = (theme::font_size() * 1.4).round();
+            let mono_font = cx.theme().mono_font_family.clone();
             let list = uniform_list("bench-raw", count, move |range, _window, _cx| {
                 let mut items: Vec<AnyElement> = Vec::with_capacity(range.len());
                 for index in range {
@@ -1220,8 +1179,8 @@ impl MainWindow {
                         div()
                             .h(px(line_h))
                             .px_2()
-                            .text_sm()
-                            .font_family(MONO_FONT)
+                            .text_body()
+                            .font_family(mono_font.clone())
                             .whitespace_nowrap()
                             .child(text)
                             .into_any_element(),
@@ -1237,7 +1196,7 @@ impl MainWindow {
                 .gap_1()
                 .child(
                     div()
-                        .text_sm()
+                        .text_body()
                         .text_color(c.muted)
                         .child("Не удалось разобрать вывод 7z — показываем как есть:"),
                 )
@@ -1245,7 +1204,7 @@ impl MainWindow {
                     div()
                         .border_1()
                         .border_color(c.border)
-                        .rounded_sm()
+                        .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
                         .bg(c.bg)
                         .child(list),
                 )
@@ -1272,7 +1231,7 @@ impl MainWindow {
 
         let status: AnyElement = if let Some(error) = &error {
             div()
-                .text_sm()
+                .text_body()
                 .text_color(c.error())
                 .whitespace_normal()
                 .child(error.clone())
@@ -1281,31 +1240,28 @@ impl MainWindow {
             h_flex()
                 .items_center()
                 .gap_2()
-                .child(Spinner::new().control_size().color(c.primary))
                 .child(
                     div()
-                        .text_sm()
+                        .text_body()
                         .text_color(c.muted)
                         .child("Идёт тестирование…"),
                 )
                 .into_any_element()
         } else if cancelled {
             div()
-                .text_sm()
+                .text_body()
                 .text_color(c.muted)
                 .child("Остановлено")
                 .into_any_element()
         } else {
             div()
-                .text_sm()
+                .text_body()
                 .text_color(c.muted)
                 .child("Готово")
                 .into_any_element()
         };
 
         let body = v_flex()
-            .px_4()
-            .py_3()
             .gap_3()
             .child(top)
             .child(results)
@@ -1330,14 +1286,7 @@ impl MainWindow {
             .child(bench_info(&report, loading, &c))
             .child(status);
 
-        let footer = h_flex()
-            .items_center()
-            .justify_end()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(c.border)
+        let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(Self::soon_button(cx, "Помощь"))
             .child(
                 dialog_button(cx, "bench-cancel", "Отмена").on_click(cx.listener(
@@ -1357,6 +1306,7 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.modal_scroll,
             ),
         )
         .into_any_element()
@@ -1380,13 +1330,14 @@ fn bench_control(
             div()
                 .w(px(120.))
                 .flex_none()
-                .text_sm()
+                .text_body()
                 .text_color(c.muted)
                 .child(label),
         )
         .child(if loading {
-            Skeleton::new()
-                .secondary()
+            div()
+                .text_color(c.muted)
+                .child("…")
                 .w(px(120.))
                 .h(px(theme::font_size() * 1.6))
                 .into_any_element()
@@ -1397,8 +1348,8 @@ fn bench_control(
                 .py_0p5()
                 .border_1()
                 .border_color(c.border)
-                .rounded_sm()
-                .text_sm()
+                .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
+                .text_body()
                 .whitespace_nowrap()
                 .child(value.unwrap_or_else(|| "—".to_string()))
                 .into_any_element()
@@ -1413,27 +1364,30 @@ fn bench_freqs(report: &BenchReport, loading: bool, c: &Colors) -> AnyElement {
         block = if loading {
             block
                 .child(
-                    Skeleton::new()
-                        .secondary()
+                    div()
+                        .text_color(c.muted)
+                        .child("…")
                         .w(px(280.))
                         .h(px(theme::font_size())),
                 )
                 .child(
-                    Skeleton::new()
-                        .secondary()
+                    div()
+                        .text_color(c.muted)
+                        .child("…")
                         .w(px(240.))
                         .h(px(theme::font_size())),
                 )
                 .child(
-                    Skeleton::new()
-                        .secondary()
+                    div()
+                        .text_color(c.muted)
+                        .child("…")
                         .w(px(260.))
                         .h(px(theme::font_size())),
                 )
         } else {
             block.child(
                 div()
-                    .text_sm()
+                    .text_body()
                     .text_color(c.muted)
                     .child("Частоты CPU недоступны"),
             )
@@ -1445,13 +1399,13 @@ fn bench_freqs(report: &BenchReport, loading: bool, c: &Colors) -> AnyElement {
                     .gap_0p5()
                     .child(
                         div()
-                            .text_sm()
+                            .text_body()
                             .text_color(c.muted)
                             .child(format!("{}T Frequency (MHz):", freq.threads)),
                     )
                     .child(
                         div()
-                            .text_sm()
+                            .text_body()
                             .whitespace_normal()
                             .child(freq.values.clone()),
                     ),
@@ -1471,12 +1425,12 @@ fn bench_table(
 ) -> AnyElement {
     v_flex()
         .gap_1()
-        .child(div().text_sm().child(title))
+        .child(div().text_body().child(title))
         .child(
             v_flex()
                 .border_1()
                 .border_color(c.border)
-                .rounded_sm()
+                .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
                 .overflow_hidden()
                 .child(bench_head_row(c))
                 .child(bench_value_row("Текущий", current, loading, c))
@@ -1529,7 +1483,7 @@ fn bench_value_row(
         .py_1()
         .border_t_1()
         .border_color(c.border)
-        .child(div().w(px(COL_LABEL)).flex_none().text_sm().child(label))
+        .child(div().w(px(COL_LABEL)).flex_none().text_body().child(label))
         // Размер обработанных данных 7z в консольном выводе не печатает —
         // цифру не выдумываем.
         .child(bench_num_cell(COL_SIZE, None, loading, c))
@@ -1546,7 +1500,7 @@ fn bench_head_cell(text: &'static str, width: f32, c: &Colors) -> AnyElement {
         .flex_none()
         .flex()
         .justify_end()
-        .text_sm()
+        .text_body()
         .text_color(c.muted)
         .child(text)
         .into_any_element()
@@ -1558,14 +1512,15 @@ fn bench_num_cell(width: f32, text: Option<String>, loading: bool, c: &Colors) -
         .flex_none()
         .flex()
         .justify_end()
-        .text_sm()
+        .text_body()
         .text_color(c.fg);
     match text {
         Some(text) => cell.child(text).into_any_element(),
         None if loading => cell
             .child(
-                Skeleton::new()
-                    .secondary()
+                div()
+                    .text_color(c.muted)
+                    .child("…")
                     .w(px((width - 24.).max(24.)))
                     .h(px(theme::font_size())),
             )
@@ -1588,16 +1543,17 @@ fn bench_overall(report: &BenchReport, loading: bool, c: &Colors) -> AnyElement 
         h_flex()
             .items_center()
             .gap_2()
-            .child(div().text_sm().text_color(c.muted).child(label))
+            .child(div().text_body().text_color(c.muted).child(label))
             .child(match value {
-                Some(text) => div().text_sm().child(text).into_any_element(),
-                None if loading => Skeleton::new()
-                    .secondary()
+                Some(text) => div().text_body().child(text).into_any_element(),
+                None if loading => div()
+                    .text_color(c.muted)
+                    .child("…")
                     .w(px(84.))
                     .h(px(theme::font_size()))
                     .into_any_element(),
                 None => div()
-                    .text_sm()
+                    .text_body()
                     .text_color(c.muted)
                     .child("—")
                     .into_any_element(),
@@ -1607,7 +1563,7 @@ fn bench_overall(report: &BenchReport, loading: bool, c: &Colors) -> AnyElement 
 
     v_flex()
         .gap_1()
-        .child(div().text_sm().text_color(c.muted).child("Общий рейтинг"))
+        .child(div().text_body().text_color(c.muted).child("Общий рейтинг"))
         .child(
             v_flex()
                 .gap_1()
@@ -1615,7 +1571,7 @@ fn bench_overall(report: &BenchReport, loading: bool, c: &Colors) -> AnyElement 
                 .py_2()
                 .border_1()
                 .border_color(c.border)
-                .rounded_sm()
+                .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
                 .child(cell("Упаковка:", compressing))
                 .child(cell("Распаковка:", decompressing))
                 .child(cell("Общий:", overall)),
@@ -1627,8 +1583,8 @@ fn bench_stat(label: &'static str, value: String, c: &Colors) -> AnyElement {
     h_flex()
         .items_center()
         .gap_2()
-        .child(div().text_sm().text_color(c.muted).child(label))
-        .child(div().text_sm().child(value))
+        .child(div().text_body().text_color(c.muted).child(label))
+        .child(div().text_body().child(value))
         .into_any_element()
 }
 
@@ -1648,7 +1604,7 @@ fn bench_info(report: &BenchReport, loading: bool, c: &Colors) -> AnyElement {
         any = true;
         block = block.child(
             div()
-                .text_sm()
+                .text_body()
                 .text_color(c.muted)
                 .whitespace_normal()
                 .child(text),
@@ -1656,14 +1612,15 @@ fn bench_info(report: &BenchReport, loading: bool, c: &Colors) -> AnyElement {
     }
     if !any {
         block = block.child(if loading {
-            Skeleton::new()
-                .secondary()
+            div()
+                .text_color(c.muted)
+                .child("…")
                 .w(px(320.))
                 .h(px(theme::font_size()))
                 .into_any_element()
         } else {
             div()
-                .text_sm()
+                .text_body()
                 .text_color(c.muted)
                 .child("Данные о системе недоступны")
                 .into_any_element()
@@ -1689,45 +1646,28 @@ fn bench_gips(mips: f64) -> String {
 // ── ui_about ──
 impl MainWindow {
     /// «О программе» — как в макете: логотип 7-Zip и версии.
-    pub(crate) fn about_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn about_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if !matches!(self.modal, Some(Modal::About)) {
             return div().into_any_element();
         }
 
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
         let body = v_flex()
-            .px_4()
-            .py_3()
             .gap_1()
             .child(
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .bg(c.fg)
-                            .text_color(c.bg)
-                            .px_2()
-                            .py_1()
-                            .text_size(px(theme::font_size() * 1.7))
-                            .child("7"),
-                    )
-                    .child(
-                        div()
-                            .border_2()
-                            .border_color(c.fg)
-                            .px_2()
-                            .py_1()
-                            .text_size(px(theme::font_size() * 1.7))
-                            .child("ZIP"),
-                    ),
+                    .child(Icon::new(IconName::Folder).text_color(c.palette.accent))
+                    .child(div().text_body().child("7-Zip")),
             )
-            .child(div().text_sm().child("7-Zip 26.06 (x64)"))
-            .child(div().text_sm().text_color(c.muted).child("2026-11-06"))
+            .child(div().text_body().child("7-Zip 26.06 (x64)"))
+            .child(div().text_body().text_color(c.muted).child("2026-11-06"))
             .child("Copyright (c) 1999-2026 Igor Pavlov")
             .child(
                 div()
-                    .text_sm()
+                    .text_body()
                     .text_color(c.muted)
                     .child("7-Zip является свободно распространяемой программой."),
             )
@@ -1735,20 +1675,13 @@ impl MainWindow {
                 v_flex()
                     .mt_2()
                     .gap_1()
-                    .text_sm()
+                    .text_body()
                     .text_color(c.muted)
                     .child("Оболочка: archiver-app 0.1 · ядро archiver-core")
-                    .child("UI: gpui-kit 0.10.0 · тема: native-theme-gpui"),
+                    .child("UI: gpui-kit 0.12.0 · тема: gpui-kit-theme"),
             );
 
-        let footer = h_flex()
-            .items_center()
-            .justify_end()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(c.border)
+        let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(
                 dialog_button(cx, "about-site", "www.7-zip.org").on_click(cx.listener(
                     |_, _, _window, _cx| {
@@ -1756,12 +1689,14 @@ impl MainWindow {
                     },
                 )),
             )
-            .child(dialog_button(cx, "about-ok", "OK").on_click(cx.listener(
-                |this, _event, _window, cx| {
-                    this.close_modal();
-                    cx.notify();
-                },
-            )));
+            .child(
+                dialog_button(cx, "about-ok", "OK")
+                    .primary()
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.close_modal();
+                        cx.notify();
+                    })),
+            );
 
         dialog_layer(
             &c,
@@ -1772,8 +1707,31 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.modal_scroll,
             ),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bench_gips, bench_speed, bench_usage};
+
+    #[test]
+    fn speed_rounds_and_groups_thousands() {
+        assert_eq!(bench_speed(1234.6), "1 235 КБ/с");
+        assert_eq!(bench_speed(-3.0), "0 КБ/с");
+    }
+
+    #[test]
+    fn usage_rounds_to_whole_percent() {
+        assert_eq!(bench_usage(42.4), "42%");
+        assert_eq!(bench_usage(99.6), "100%");
+    }
+
+    #[test]
+    fn gips_converts_mips_with_three_digits() {
+        assert_eq!(bench_gips(12345.0), "12.345 GIPS");
     }
 }

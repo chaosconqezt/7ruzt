@@ -4,14 +4,13 @@ description = "GUI на GPUI: оболочка 7-Zip File Manager"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 
 [dependencies]
 # Один крейт — весь стек: ре-экспортирует gpui, gpui-base, gpui-component и ассеты.
 gpui-kit.workspace = true
 # Общая палитра и типографика семейства — та же, что у Copirust и Total
 # Navigator. Своих цветов и гарнитур в приложении нет.
-native-theme-gpui.workspace = true
+gpui-kit-theme.workspace = true
 archiver-core = { path = "../core" }
 # Расширение → MIME для Linux-иконок: имя значка в теме freedesktop совпадает
 # с MIME (`application/pdf` → `application-pdf`). Чистый Rust, без GTK.

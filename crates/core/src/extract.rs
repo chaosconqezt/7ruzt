@@ -1125,14 +1125,6 @@ mod tests_rename {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicBool;
 
-    fn test_tool() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        let profile = exe.parent()?.parent()?;
-        let name = if cfg!(windows) { "7z.exe" } else { "7zz" };
-        let path = profile.join(name);
-        path.is_file().then_some(path)
-    }
-
     #[test]
     fn args_put_pairs_after_double_dash() {
         let pairs = vec![("a.txt".to_string(), "docs/a.txt".to_string())];
@@ -1173,7 +1165,7 @@ mod tests_rename {
 
     #[test]
     fn renames_entry_into_subfolder() {
-        let Some(exe) = test_tool() else {
+        let Some(exe) = crate::test_7z() else {
             eprintln!("7z рядом с профилем не найден — тест rn пропущен");
             return;
         };

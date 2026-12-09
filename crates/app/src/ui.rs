@@ -1,10 +1,11 @@
 use crate::prelude::*;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::base::Selectable as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = Colors::new(cx.theme());
+        let c = Colors::new(cx);
         // Ширину окна запоминаем на кадр: от неё зависит набор колонок в панели.
         self.window_width = f32::from(window.bounds().size.width);
         // Время сборки дерева: именно оно показывает, дорого ли нам даётся кадр.
@@ -26,7 +27,7 @@ impl Render for MainWindow {
             .text_color(c.fg)
             // Один кегль и одна гарнитура на всё окно: дальше никто не меняет
             // размер текста (кроме плашек-иконок и логотипа в «О программе»).
-            .text_sm()
+            .text_body()
             // Клавиатуру слушаем на корне: под модалкой список не рисуется,
             // и вместе с ним пропал бы весь ввод в диалог.
             .track_focus(&self.focus)
@@ -104,16 +105,27 @@ impl Render for MainWindow {
                 // кешированный: SetWindowText трогаем только когда путь сменился
                 // (Enter в каталог или архив, Backspace, переход по «\»).
                 this.sync_title(window);
-            }))
-            .child(self.menu_bar(window, cx))
-            .child(self.toolbar(window, cx))
-            .child(if kit_dialog {
-                // Под диалогом кита списки не строим: иначе смена фокуса в
-                // диалоге перерисовывает тысячи строк.
-                div().flex_1().bg(c.bg).into_any_element()
-            } else {
-                self.panels_view(window, cx)
-            });
+            }));
+
+        let palette = gpui_kit_theme::active_palette(cx);
+        let title = "7ruzt";
+        let menu = self.menu_row(window, cx).into_any_element();
+        root = root.child(gpui_kit_theme::title_bar::title_bar_with_action(
+            &palette,
+            window,
+            gpui_kit::component::IconName::Folder,
+            title,
+            Some(menu),
+            Some(self.title_theme_menu(cx)),
+        ));
+
+        root = root.child(self.toolbar(window, cx)).child(if kit_dialog {
+            // Под диалогом кита списки не строим: иначе смена фокуса в
+            // диалоге перерисовывает тысячи строк.
+            div().flex_1().bg(c.bg).into_any_element()
+        } else {
+            self.panels_view(window, cx)
+        });
 
         // Рамки протяжки рисуются в корне окна: здесь координаты совпадают
         // с оконными, и они не участвуют в прокрутке списка. Панелей может
@@ -141,26 +153,26 @@ impl Render for MainWindow {
         // поверх оставленного окна прогресса, как в 7-Zip. Статус-бар выше
         // всех: счётчик кадра и итог операции остаются видны.
         if self.job.as_ref().is_some_and(|job| !job.hidden) || self.done_job.is_some() {
-            root = root.child(self.progress_overlay(cx));
+            root = root.child(self.progress_overlay(window, cx));
         }
         if let Some(modal) = &self.modal {
             root = root.child(match modal {
-                Modal::Create(_) => self.dialog_overlay(cx),
-                Modal::Extract(_) => self.extract_overlay(cx),
-                Modal::Test(_) => self.test_overlay(cx),
-                Modal::TestResult(_) => self.test_result_overlay(cx),
-                Modal::Open(_) => self.open_overlay(cx),
-                Modal::Hash(_) => self.hash_overlay(cx),
-                Modal::Prompt(_) => self.prompt_overlay(cx),
-                Modal::Transfer(_) => self.transfer_overlay(cx),
-                Modal::Bench(_) => self.bench_overlay(cx),
-                Modal::About => self.about_overlay(cx),
-                Modal::Notice(text) => self.notice_overlay(text, cx),
+                Modal::Create(_) => self.dialog_overlay(window, cx),
+                Modal::Extract(_) => self.extract_overlay(window, cx),
+                Modal::Test(_) => self.test_overlay(window, cx),
+                Modal::TestResult(_) => self.test_result_overlay(window, cx),
+                Modal::Open(_) => self.open_overlay(window, cx),
+                Modal::Hash(_) => self.hash_overlay(window, cx),
+                Modal::Prompt(_) => self.prompt_overlay(window, cx),
+                Modal::Transfer(_) => self.transfer_overlay(window, cx),
+                Modal::Bench(_) => self.bench_overlay(window, cx),
+                Modal::About => self.about_overlay(window, cx),
+                Modal::Notice(text) => self.notice_overlay(text, window, cx),
             });
         }
         // Дерево папок — поверх диалога извлечения/переноса, но под статус-баром.
         if self.folder_picker.is_some() {
-            root = root.child(self.folder_picker_overlay(cx));
+            root = root.child(self.folder_picker_overlay(window, cx));
         }
         root = root.child(self.status_bar(cx));
         if modal_open {
@@ -176,14 +188,14 @@ impl Render for MainWindow {
 // ── ui_chrome ──
 pub(crate) struct ToolButton {
     pub(crate) letter: &'static str,
+    pub(crate) color: ToolColor,
     pub(crate) label: &'static str,
     pub(crate) action: ToolAction,
-    pub(crate) color: ToolColor,
     /// Горячая клавиша для подсказки; пусто — клавиши у действия нет.
     pub(crate) hint: &'static str,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) enum ToolColor {
     Green,
     Blue,
@@ -193,13 +205,13 @@ pub(crate) enum ToolColor {
 }
 
 impl ToolColor {
-    pub(crate) fn pick(self, c: &Colors) -> Hsla {
+    fn pick(self, palette: &gpui_kit_theme::Palette) -> Hsla {
         match self {
-            Self::Green => c.success,
-            Self::Blue => c.primary,
-            Self::Cyan => c.info,
-            Self::Red => c.danger,
-            Self::Yellow => c.warning,
+            Self::Green => palette.success,
+            Self::Blue => palette.accent,
+            Self::Cyan => palette.info,
+            Self::Red => palette.danger,
+            Self::Yellow => palette.warning,
         }
     }
 }
@@ -207,51 +219,51 @@ impl ToolColor {
 const TOOLBAR: [ToolButton; 7] = [
     ToolButton {
         letter: "A",
+        color: ToolColor::Green,
         label: "Добавить",
         action: ToolAction::Add,
-        color: ToolColor::Green,
         hint: "",
     },
     ToolButton {
         letter: "E",
+        color: ToolColor::Blue,
         label: "Извлечь",
         action: ToolAction::Extract,
-        color: ToolColor::Blue,
         hint: "",
     },
     ToolButton {
         letter: "T",
+        color: ToolColor::Cyan,
         label: "Тестировать",
         action: ToolAction::Test,
-        color: ToolColor::Cyan,
         hint: "",
     },
     ToolButton {
         letter: "C",
+        color: ToolColor::Blue,
         label: "Копировать",
         action: ToolAction::Copy,
-        color: ToolColor::Blue,
         hint: "F5",
     },
     ToolButton {
         letter: "M",
+        color: ToolColor::Blue,
         label: "Переместить",
         action: ToolAction::Move,
-        color: ToolColor::Blue,
         hint: "F6",
     },
     ToolButton {
         letter: "D",
+        color: ToolColor::Red,
         label: "Удалить",
         action: ToolAction::Delete,
-        color: ToolColor::Red,
         hint: "Del",
     },
     ToolButton {
         letter: "I",
+        color: ToolColor::Yellow,
         label: "Информация",
         action: ToolAction::Info,
-        color: ToolColor::Yellow,
         hint: "Alt+Enter",
     },
 ];
@@ -262,9 +274,22 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let c = Colors::new(cx.theme());
+        let palette = gpui_kit_theme::active_palette(cx);
         let running = self.job.as_ref().map(|job| job.kind.tool_action());
-        let mut bar = Toolbar::new("main-toolbar").native_style(cx, geometry::toolbar);
+        // Высота тулбара — семейный ритм полосы действий. Внутри живут
+        // компактные кнопки 7-Zip, поэтому вертикальные отступы нулевые:
+        // высоту задаёт сама полоса, а не padding компонента.
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .w_full()
+            .flex_none()
+            .h(gpui_kit_theme::BAND_HEIGHT)
+            .px_2()
+            .gap_1()
+            .bg(palette.chrome)
+            .border_b_1()
+            .border_color(palette.border);
         for (index, button) in TOOLBAR.into_iter().enumerate() {
             let action = button.action;
             let cancel_slot = Some(action) == running;
@@ -276,11 +301,11 @@ impl MainWindow {
                     self.tool_enabled(action)
                 };
             let (letter, color, label, hint) = if cancel_slot {
-                ("X", c.danger, "Отмена", "")
+                ("X", palette.danger, "Отмена", "")
             } else {
                 (
                     button.letter,
-                    button.color.pick(&c),
+                    button.color.pick(&palette),
                     button.label,
                     button.hint,
                 )
@@ -290,44 +315,45 @@ impl MainWindow {
             } else {
                 format!("{label} ({hint})")
             };
-            let item = Button::new(("tool", index))
-                .native_button(cx, NativeButtonKind::Toolbar)
-                .control_size()
-                .disabled(!enabled)
-                .accessibility_label(label)
-                .tooltip(tooltip)
-                .h_auto()
-                .px_1()
-                .py_0p5()
-                .child(
-                    v_flex()
-                        .items_center()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .min_w(px(theme::font_size() * 1.5))
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(theme::font_size() * 1.35))
-                                .font_weight(FontWeight::LIGHT)
-                                .text_color(color)
-                                .child(letter),
-                        )
-                        .child(div().text_sm().whitespace_nowrap().child(label)),
-                )
-                .on_click(cx.listener(move |this, _event, window, cx| {
-                    this.address_edit = None;
-                    window.focus(&this.focus, cx);
-                    if cancel_slot {
-                        this.cancel_job();
-                    } else {
-                        this.run_tool_action(action, window, cx);
-                    }
-                    cx.notify();
-                }));
-            bar = bar.content(item);
+            // Специальные буквенные пиктограммы 7ruzt: геометрия и цвета
+            // всё равно берутся из семейной темы.
+            let item = gpui_kit_theme::controls::custom_button(
+                ("tool", index),
+                v_flex()
+                    .items_center()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .min_w(px(theme::font_size() * 1.5))
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(theme::font_size() * 1.35))
+                            .font_weight(FontWeight::LIGHT)
+                            .text_color(color)
+                            .child(letter),
+                    )
+                    .child(div().text_body().whitespace_nowrap().child(label)),
+            )
+            .ghost()
+            .h_auto()
+            .px_1()
+            .py_0()
+            .disabled(!enabled)
+            .accessibility_label(label)
+            .tooltip(tooltip)
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.address_edit = None;
+                window.focus(&this.focus, cx);
+                if cancel_slot {
+                    this.cancel_job();
+                } else {
+                    this.run_tool_action(action, window, cx);
+                }
+                cx.notify();
+            }));
+            bar = bar.child(item);
         }
         bar
     }
@@ -340,6 +366,26 @@ impl MainWindow {
     ) -> AnyElement {
         let header = (self.panel(panel_index).view_mode == ViewMode::Details)
             .then(|| self.header_row(panel_index, cx));
+        // Ошибка правки имени — своей строкой над списком, а не в общем
+        // статус-баре: тот затирается следующим уведомлением.
+        let rename_error = self
+            .rename
+            .as_ref()
+            .filter(|edit| edit.panel == panel_index)
+            .and_then(|edit| edit.error.clone());
+        let c = Colors::new(cx);
+        let rename_error = rename_error.map(|error| {
+            div()
+                .mx_2()
+                .mb_1()
+                .px_2()
+                .py_1()
+                .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
+                .bg(c.error().opacity(0.12))
+                .text_color(c.error())
+                .whitespace_normal()
+                .child(error)
+        });
         v_flex()
             .flex_1()
             .h_full()
@@ -347,6 +393,7 @@ impl MainWindow {
             .min_h(px(0.))
             .child(self.panel_address_bar(panel_index, window, cx))
             .children(header)
+            .children(rename_error)
             .child(self.list(panel_index, cx))
             .into_any_element()
     }
@@ -359,7 +406,7 @@ impl MainWindow {
         if !self.two_panel {
             return self.panel_view(0, window, cx);
         }
-        let c = Colors::new(cx.theme());
+        let c = Colors::new(cx);
         h_flex()
             .flex_1()
             .min_h(px(0.))
@@ -376,7 +423,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let c = Colors::new(cx.theme());
+        let c = Colors::new(cx);
         let active = !self.two_panel || self.active_panel == panel_index;
         let blocked = self.modal_open() || self.job.as_ref().is_some_and(|job| !job.hidden);
         let input = self.ensure_address_input(panel_index, window, cx);
@@ -398,12 +445,7 @@ impl MainWindow {
             .filter(|edit| edit.panel == panel_index && edit.input == input);
         let error = edit.and_then(|edit| edit.error.clone());
         let paste_input = input.clone();
-        let field = control_input(cx, &input)
-            .w_full()
-            .h_full()
-            // Своя рамка у контейнера уже есть. Без этого кит рисует поверх
-            // неё свою рамку и на фокусе — толстое кольцо.
-            .bordered(false)
+        let field = gpui_kit_theme::controls::frameless_input(&input)
             // Вставку пути делаем сами: «Копировать как путь» в Проводнике
             // добавляет кавычки, а иногда и перевод строки. Заодно это
             // гарантирует Ctrl+V даже когда стандартная вставка поля молчит.
@@ -447,7 +489,7 @@ impl MainWindow {
                 .items_center()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(px(theme::font_size()))
+                .text_body()
                 .font_family(cx.theme().font_family.clone())
                 .child(div().flex_none().opacity(0.).child(value))
                 .child(
@@ -483,12 +525,14 @@ impl MainWindow {
             .open(dropdown_open)
             .flex_none()
             .trigger(
-                Button::new(("address-folders-btn", panel_index))
-                    .icon(IconName::ChevronDown)
-                    .tooltip("Папки")
-                    .native_button(cx, NativeButtonKind::Ghost)
-                    .control_size()
-                    .disabled(blocked),
+                gpui_kit_theme::controls::compact_icon_button(
+                    ("address-folders-btn", panel_index),
+                    IconName::ChevronDown,
+                )
+                .tooltip("Папки")
+                .ghost()
+                .control_size()
+                .disabled(blocked),
             )
             .on_open_change({
                 let weak = weak.clone();
@@ -512,33 +556,31 @@ impl MainWindow {
                 }
             });
         v_flex()
-            .border_b_1()
-            .border_color(c.border)
-            .bg(if active && self.two_panel {
-                c.primary.opacity(0.08)
+            .border_b(gpui_kit_theme::PANE_UNDERLINE)
+            .border_color(if active {
+                c.palette.accent
             } else {
-                c.bg
+                c.palette.border
             })
+            .bg(c.palette.chrome)
             .child(
                 h_flex()
                     .items_center()
                     .gap_2()
                     .px_2()
                     .py_0p5()
-                    .child(div().w(px(3.)).h_5().flex_none().bg(if active {
-                        c.primary
-                    } else {
-                        c.border
-                    }))
                     .child(
-                        Button::new(("go-up", panel_index))
-                            .icon(IconName::ArrowUp)
-                            .tooltip("На уровень вверх (Backspace)")
-                            .native_button(cx, NativeButtonKind::Ghost)
-                            .control_size()
-                            .text_sm()
-                            .disabled(blocked)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        gpui_kit_theme::controls::compact_icon_button(
+                            ("go-up", panel_index),
+                            IconName::ArrowUp,
+                        )
+                        .tooltip("На уровень вверх (Backspace)")
+                        .ghost()
+                        .control_size()
+                        .text_body()
+                        .disabled(blocked)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.activate_panel(panel_index);
                                 this.address_edit = None;
                                 this.address_dropdown = None;
@@ -546,15 +588,15 @@ impl MainWindow {
                                 window.focus(&this.focus, cx);
                                 this.sync_title(window);
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     )
                     .child(
-                        Button::new(("go-root", panel_index))
-                            .label("\\")
+                        gpui_kit_theme::controls::text_button(("go-root", panel_index), "\\")
                             .tooltip("В корень (\\)")
-                            .native_button(cx, NativeButtonKind::Ghost)
+                            .ghost()
                             .control_size()
-                            .text_sm()
+                            .text_body()
                             .disabled(blocked)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.activate_panel(panel_index);
@@ -566,35 +608,28 @@ impl MainWindow {
                             })),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            // Фиксированная высота контрола (китовый h_6):
-                            // поле адреса и стрелка заполняют её целиком.
-                            .h_6()
-                            .border_1()
-                            .border_color(if active { c.primary } else { c.border })
-                            .rounded_sm()
-                            .overflow_hidden()
-                            // Пока адрес правится, стрелки и Tab принадлежат подсказкам.
-                            .when(edit.is_some(), |this| {
-                                this.key_context("AddressSuggestions")
-                            })
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .h_full()
-                                    .child(div().flex_1().min_w(px(0.)).h_full().child(field))
-                                    .child(folders),
-                            )
-                            .children(ghost),
+                        gpui_kit_theme::controls::field_frame(
+                            &c.palette,
+                            input.read(cx).focus_handle(cx).is_focused(window),
+                            error.is_some(),
+                            h_flex()
+                                .w_full()
+                                .child(div().flex_1().min_w(px(0.)).child(field))
+                                .child(folders),
+                        )
+                        .relative()
+                        .flex_1()
+                        .when(edit.is_some(), |this| {
+                            this.key_context("AddressSuggestions")
+                        })
+                        .children(ghost),
                     ),
             )
             .children(error.map(|error| div().px_2().pb_1().text_color(c.error()).child(error)))
     }
 
     pub(crate) fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = Colors::new(cx.theme());
+        let c = Colors::new(cx);
         let panel = self.active();
         let total = panel.entries.len();
         let selected = panel.selection.len();
@@ -632,39 +667,60 @@ impl MainWindow {
             format!("Выделено объектов: {selected} / {total}")
         };
         let actionable = !self.modal_open() && (self.job.is_some() || self.notice.is_some());
-        StatusBar::new()
-            .native_text(cx, geometry::status_bar)
-            .text_body()
-            .h(px(theme::status_h()))
-            .text_sm()
+        let detail = if actionable {
+            gpui_kit_theme::controls::text_button(
+                "operation-details",
+                middle.lines().next().unwrap_or_default().to_string(),
+            )
+            .ghost()
+            .min_w(px(0.))
+            .tooltip(middle)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.address_edit = None;
+                window.focus(&this.focus, cx);
+                if let Some(job) = &mut this.job {
+                    job.hidden = false;
+                } else if let Some(notice) = &this.notice {
+                    this.modal = Some(Modal::Notice(notice.clone()));
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+        } else {
+            div()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .text_color(c.muted)
+                .child(middle)
+                .into_any_element()
+        };
+        // Diagnostic timings are not application status. Keep the existing
+        // opt-in switches for people measuring performance.
+        let debug = std::env::var_os("ARCHIVER_FPS").is_some()
+            || std::env::var_os("ARCHIVER_UI_LOG").is_some();
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .flex_none()
+            .h(gpui_kit_theme::ROW_HEIGHT)
+            .px_2()
+            .gap_2()
+            .bg(c.palette.chrome)
+            .border_t_1()
             .border_color(c.border)
-            .left(left)
-            .child(
-                Button::new("operation-details")
-                    .native_button(cx, NativeButtonKind::Ghost)
-                    .control_size()
-                    .text_sm()
-                    .min_w(px(0.))
-                    .label(middle.lines().next().unwrap_or_default().to_string())
-                    .tooltip(middle)
-                    .disabled(!actionable)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.address_edit = None;
-                        window.focus(&this.focus, cx);
-                        if let Some(job) = &mut this.job {
-                            job.hidden = false;
-                        } else if let Some(notice) = &this.notice {
-                            this.modal = Some(Modal::Notice(notice.clone()));
-                        }
-                        cx.notify();
-                    })),
-            )
-            .right(
-                div()
-                    .text_color(c.muted)
-                    .whitespace_nowrap()
-                    .child(self.meter.status_text()),
-            )
+            .text_body()
+            .text_color(c.muted)
+            .child(div().flex_none().child(left))
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(detail))
+            .when(debug, |bar| {
+                bar.child(
+                    div()
+                        .text_color(c.muted)
+                        .whitespace_nowrap()
+                        .child(self.meter.status_text()),
+                )
+            })
     }
 }
 
@@ -695,9 +751,9 @@ fn address_dropdown_view(
     let height = ((rows.max(1) as f32) * row_h + 6.)
         .max(row_h * 6.)
         .min(400.);
-    let c = Colors::new(cx.theme());
+    let c = Colors::new(cx);
     let list = tree(&tree_state, move |index, entry, _selected, _window, cx| {
-        let c = Colors::new(cx.theme());
+        let c = Colors::new(cx);
         let arrow = if entry.is_folder() {
             if entry.is_expanded() { "▾" } else { "▸" }
         } else {
@@ -744,11 +800,10 @@ fn address_dropdown_view(
     div()
         .w(px(width))
         .h(px(height))
-        .bg(c.bg)
+        .bg(c.palette.panel)
         .border_1()
         .border_color(c.border)
-        .rounded_sm()
-        .shadow_lg()
+        .rounded(px(gpui_kit_theme::RADIUS_SURFACE))
         .overflow_hidden()
         .child(list)
         .into_any_element()
@@ -764,13 +819,13 @@ pub(crate) fn menu_row(label: SharedString, shortcut: &'static str, c: Colors) -
         .child(
             div()
                 .flex_1()
-                .text_sm()
+                .text_body()
                 .line_height(relative(1.0))
                 .child(label),
         )
         .child(
             div()
-                .text_sm()
+                .text_body()
                 .text_color(c.muted)
                 .line_height(relative(1.0))
                 .child(shortcut),
@@ -809,7 +864,7 @@ pub(crate) fn push_entries(
     weak: &WeakEntity<MainWindow>,
     state: MenuState,
 ) -> PopupMenu {
-    let c = Colors::new(cx.theme());
+    let c = Colors::new(cx);
     for entry in entries {
         if entry.separator {
             popup = popup.separator();
@@ -842,7 +897,7 @@ pub(crate) fn push_entries(
         let label = menu_label(entry.label, &state);
         let shortcut = entry.shortcut;
         let mut item = PopupMenuItem::element(move |_window, cx| {
-            menu_row(label.clone(), shortcut, Colors::new(cx.theme()))
+            menu_row(label.clone(), shortcut, Colors::new(cx))
         });
 
         if !ready {
@@ -923,15 +978,13 @@ impl MainWindow {
         }
     }
 
-    /// Верхнее меню. `Button` — только триггер, попап ведём сами: встроенный
-    /// `dropdown_menu` не умеет переключаться по наведению при уже открытом меню.
-    pub(crate) fn menu_bar(
+    /// Семейная полоса заголовка с PopupMenu: вложенные меню и фокус
+    /// остаются под управлением компонента.
+    fn menu_row(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let c = Colors::new(cx.theme());
-
         // `--menu-view` (и любой внешний код) может выставить `open_menu`
         // до первого кадра. Попап тогда создаём здесь же.
         if let Some(menu) = self.open_menu
@@ -942,14 +995,7 @@ impl MainWindow {
         let open = self.open_menu;
         let popup = self.menu_popup.clone();
 
-        let mut bar = h_flex()
-            .items_center()
-            .px_2()
-            // Межстрочный отступ меню — из темы: на 15% плотнее обычного.
-            .py(px(theme::menu_pad_y()))
-            .gap_1()
-            .border_b_1()
-            .border_color(c.border);
+        let mut items = Vec::new();
 
         for menu in [
             TopMenu::File,
@@ -960,37 +1006,36 @@ impl MainWindow {
             TopMenu::Help,
         ] {
             let is_open = open == Some(menu);
-            let trigger = Button::new(("menu", menu.index()))
-                .label(menu.title())
-                .native_button(cx, NativeButtonKind::Toolbar)
-                .control_size()
-                .text_sm()
-                .disabled(
-                    self.modal_open()
-                        || window.has_active_dialog(cx)
-                        || self.job.as_ref().is_some_and(|job| !job.hidden),
-                )
-                .open(is_open)
-                // Открытие/закрытие — на нажатие, как в китовом `AppMenuBar`.
-                // На `on_click` клик по уже открытому заголовку сначала уходил
-                // в «клик вне попапа» (попап закрывался), а затем снова
-                // открывал его: меню не пряталось.
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _event, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
+            let trigger =
+                gpui_kit_theme::menu::popup_menu_trigger(("menu", menu.index()), menu.title())
+                    .control_size()
+                    .text_body()
+                    .disabled(
+                        self.modal_open()
+                            || window.has_active_dialog(cx)
+                            || self.job.as_ref().is_some_and(|job| !job.hidden),
+                    )
+                    .open(is_open)
+                    // Открытие/закрытие — на нажатие, как в китовом `AppMenuBar`.
+                    // На `on_click` клик по уже открытому заголовку сначала уходил
+                    // в «клик вне попапа» (попап закрывался), а затем снова
+                    // открывал его: меню не пряталось.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _event, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.toggle_menu(menu, window, cx);
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        // Нажатие уже обработано выше; клавиатурный клик
+                        // (женевский аналог нажатия) — тоже.
+                        if matches!(event, ClickEvent::Mouse(_)) {
+                            return;
+                        }
                         this.toggle_menu(menu, window, cx);
-                    }),
-                )
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    // Нажатие уже обработано выше; клавиатурный клик
-                    // (женевский аналог нажатия) — тоже.
-                    if matches!(event, ClickEvent::Mouse(_)) {
-                        return;
-                    }
-                    this.toggle_menu(menu, window, cx);
-                }));
+                    }));
 
             let mut item = div()
                 .id(("menu-item", menu.index()))
@@ -1012,15 +1057,44 @@ impl MainWindow {
                 ));
             }
 
-            bar = bar.child(item);
+            items.push(item.into_any_element());
         }
-        bar
+        gpui_kit_theme::menu::popup_menu_bar(items)
     }
 }
+impl MainWindow {
+    fn title_theme_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.theme_pref.normalize();
+        let view = cx.entity();
+        let button =
+            gpui_kit_theme::controls::compact_icon_button("title-theme", selected.icon_name())
+                .tooltip(format!("Тема: {}", selected.label()))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, _cx| {
+                    for &(preference, title) in ThemePreference::options() {
+                        let view = view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(title)
+                                .checked(selected == preference)
+                                .on_click(window.listener_for(
+                                    &view,
+                                    move |this, _, window, cx| {
+                                        this.theme_pref = preference;
+                                        this.notice = theme::apply(preference, Some(window), cx)
+                                            .or_else(|| {
+                                                Some(format!("Тема: {}", preference.label()))
+                                            });
+                                        cx.notify();
+                                    },
+                                )),
+                        );
+                    }
+                    menu
+                });
+        button.into_any_element()
+    }
+}
+
 // ── ui_widgets ──
-const FOLDER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M1.5 3.5A1.5 1.5 0 0 1 3 2h2.8c.4 0 .78.16 1.06.44l.7.7c.28.28.66.44 1.06.44H13A1.5 1.5 0 0 1 14.5 5v7A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12V3.5Z" fill="currentColor" fill-opacity="0.45"/><rect x="3.5" y="4" width="7" height="3" rx="0.5" fill="#ffffff" fill-opacity="0.7"/><path d="M1 6.5A1.5 1.5 0 0 1 2.5 5h11A1.5 1.5 0 0 1 15 6.5v5.5a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V6.5Z" fill="currentColor"/></svg>"##;
-const ARCHIVE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M1.5 3.5A1.5 1.5 0 0 1 3 2h2.8c.4 0 .78.16 1.06.44l.7.7c.28.28.66.44 1.06.44H13A1.5 1.5 0 0 1 14.5 5v7A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12V3.5Z" fill="currentColor" fill-opacity="0.45"/><path d="M1 6.5A1.5 1.5 0 0 1 2.5 5h11A1.5 1.5 0 0 1 15 6.5v5.5a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V6.5Z" fill="currentColor"/><path d="M8 5v8.5M6.8 6.5h2.4M6.8 8h2.4M6.8 9.5h2.4M6.8 11h2.4" stroke="#ffffff" stroke-width="0.9" stroke-linecap="round"/></svg>"##;
-const FILE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M3.5 1.5A1.5 1.5 0 0 0 2 3v10a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5V5L10.5 1.5H3.5Z" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M10 1.5V5h3.5" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M4.5 7.5h5M4.5 9.5h7M4.5 11.5h6" stroke="currentColor" stroke-width="0.9" stroke-linecap="round" stroke-opacity="0.5"/></svg>"##;
 
 /// Единый размер для всех интерактивных элементов.
 ///
@@ -1036,15 +1110,31 @@ pub(crate) trait ControlSized: Sizable + Sized {
 
 impl<T: Sizable> ControlSized for T {}
 
-/// Поле ввода в едином размере. Высота, отступы и рамка — системные из
-/// `geometry::input`; кегль остаётся нашим единственным.
+/// Поле ввода в едином размере. Высота, отступы и рамка — из семейной шкалы;
+/// кегль остаётся нашим единственным.
 /// `focus_bordered(false)` оставляем по умолчанию: в диалогах рамку рисует
 /// контейнер, иначе кит кладёт поверх вторую.
-pub(crate) fn control_input(cx: &App, state: &Entity<InputState>) -> Input {
+pub(crate) fn control_input(_cx: &App, state: &Entity<InputState>) -> Input {
     Input::new(state)
         .control_size()
-        .native_text(cx, geometry::input)
+        .text_body()
         .focus_bordered(false)
+}
+
+/// Form input with the family's surface, border and focus ring.
+pub(crate) fn framed_input(
+    cx: &App,
+    window: &Window,
+    state: &Entity<InputState>,
+    disabled: bool,
+) -> Div {
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    gpui_kit_theme::controls::field_frame(
+        &gpui_kit_theme::active_palette(cx),
+        focused,
+        false,
+        gpui_kit_theme::controls::frameless_input(state).disabled(disabled),
+    )
 }
 
 /// Единственная кнопка диалогов: один вариант, один размер, один кегль.
@@ -1053,44 +1143,38 @@ pub(crate) fn control_input(cx: &App, state: &Entity<InputState>) -> Input {
 /// Не добавляй отдельной кнопке диалога `.primary()`, `.ghost()` или свои
 /// `px_*`/`py_*`: рядом это сразу видно. Панель меню и тулбар — отдельное
 /// исключение: они остаются плоскими, как в 7-Zip FM.
-pub(crate) fn ui_button(cx: &App, id: impl Into<ElementId> + 'static) -> Button {
-    let button = Button::new(id)
-        .control_size()
-        .text_sm()
-        .native_style(cx, geometry::button);
-    match bordered_button(cx) {
-        Some(variant) => button.custom(variant),
-        None => button,
-    }
+pub(crate) fn ui_button(_cx: &App, id: impl Into<ElementId> + 'static) -> Button {
+    // Семейная кнопка диалога: компактный размер, один кегль и тонкая рамка
+    // вместо платформенного варианта.
+    gpui_kit_theme::controls::text_button(id, "")
 }
 
-/// Значок строки: системный, если он уже загружен, иначе встроенный SVG.
-///
-/// Системный значок приходит картинкой, а не SVG, поэтому у него нет
-/// `text_color`; размер задаём явно, чтобы он совпадал с прежней плашкой.
+/// Значки файловой панели — те же семейные роли, что в Total Navigator.
 pub(crate) fn entry_icon(
-    icon: Option<EntryIcon>,
+    system_icon: Option<EntryIcon>,
     is_dir: bool,
-    is_archive: bool,
+    _is_archive: bool,
     size: f32,
     c: &Colors,
 ) -> AnyElement {
-    if let Some(icon) = icon {
+    // Folder glyphs share the family's shape and palette; file-type icons
+    // supplied by the OS remain useful and are not a second UI palette.
+    if !is_dir && let Some(icon) = system_icon {
         let image = match icon {
             EntryIcon::Image(image) => img(image),
             EntryIcon::File(path) => img(path),
         };
         return image.w(px(size)).h(px(size)).flex_none().into_any_element();
     }
-    let (svg, color) = if is_dir {
-        (FOLDER_SVG, c.warning)
-    } else if is_archive {
-        (ARCHIVE_SVG, c.warning)
+    let (icon, color) = if is_dir {
+        (
+            IconName::Folder,
+            gpui_kit_theme::roles::folder_icon(&c.palette),
+        )
     } else {
-        (FILE_SVG, c.muted)
+        (IconName::File, gpui_kit_theme::roles::file_icon(&c.palette))
     };
-    Icon::default()
-        .data(svg)
+    Icon::new(icon)
         .size(px(size))
         .text_color(color)
         .into_any_element()
@@ -1101,58 +1185,57 @@ pub(crate) fn dialog_button(
     id: impl Into<ElementId> + 'static,
     label: impl Into<SharedString> + 'static,
 ) -> Button {
-    ui_button(cx, id).label(label)
+    let _ = cx;
+    gpui_kit_theme::controls::dialog_button(id, label)
 }
 
 /// Крестик закрытия: одна кнопка на все диалоги и дерево папок.
 pub(crate) fn close_button(cx: &App, id: &'static str) -> Button {
-    ui_button(cx, id).label("×").tooltip("Закрыть (Esc)")
+    let _ = cx;
+    gpui_kit_theme::controls::compact_icon_button(id, IconName::Close)
+        .ghost()
+        .accessibility_label("Закрыть")
+        .tooltip("Закрыть (Esc)")
 }
 
-/// Затемнение окна под модальным диалогом.
+/// Семейный модальный слой с отдельным идентификатором для каждого вызова.
+#[track_caller]
 pub(crate) fn dialog_layer(c: &Colors, card: impl IntoElement) -> impl IntoElement {
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(c.overlay())
-        .child(card)
+    let location = std::panic::Location::caller();
+    gpui_kit_theme::dialog::shell_layer(
+        SharedString::from(format!("dialog-{}-{}", location.file(), location.line())),
+        c.overlay(),
+        true,
+        false,
+        card,
+    )
 }
 
-/// Каркас диалога: заголовок с крестиком, тело, подвал.
+/// Общий семейный каркас, состояние и действия остаются в приложении.
+#[track_caller]
 pub(crate) fn dialog_card(
     width: f32,
-    title: impl IntoElement,
+    title: impl Into<SharedString>,
     close: impl IntoElement,
     body: impl IntoElement,
     footer: impl IntoElement,
     c: &Colors,
+    scroll: &ScrollHandle,
 ) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .w(px(width))
-        .bg(c.bg)
-        .border_1()
-        .border_color(c.border)
-        .rounded_md()
-        .shadow_lg()
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .px_3()
-                .py_2()
-                .border_b_1()
-                .border_color(c.border)
-                .child(div().text_sm().child(title))
-                .child(close),
-        )
-        .child(body)
+    let location = std::panic::Location::caller();
+    let body_id = SharedString::from(format!(
+        "dialog-body-{}-{}",
+        location.file(),
+        location.line()
+    ));
+    let header = gpui_kit_theme::dialog::header(
+        &c.palette,
+        c.window_active,
+        title,
+        Some(close.into_any_element()),
+    );
+    gpui_kit_theme::dialog::card(&c.palette, px(width), header)
+        .child(gpui_kit_theme::dialog::body(body_id, scroll, body))
         .child(footer)
 }
 
@@ -1166,7 +1249,7 @@ impl MainWindow {
         h_flex()
             .items_center()
             .gap_2()
-            .child(div().w(px(DIALOG_LABEL_W)).text_sm().child(label))
+            .child(div().w(px(DIALOG_LABEL_W)).text_body().child(label))
             .child(div().flex_1().child(field))
     }
 
@@ -1191,11 +1274,11 @@ impl MainWindow {
                 div()
                     .w(px(14.))
                     .flex_none()
-                    .text_sm()
+                    .text_body()
                     .text_color(c.muted)
                     .child(marker),
             )
-            .child(div().text_sm().child(label))
+            .child(div().text_body().child(label))
     }
 
     /// Погашенная кнопка нереализованного действия.
@@ -1507,16 +1590,21 @@ const TOOLBAR_SUBMENU: [MenuEntry; 5] = [
     soon("Показывать подписи кнопок", ""),
 ];
 
-/// «Вид → Тема». Системная стоит первой и по умолчанию: она повторяет
-/// оформление ОС и на всех платформах обновляется при его смене.
-const THEME_SUBMENU: [MenuEntry; 3] = [
-    item("Системная", "", MenuAction::Theme(ThemePreference::System)),
-    item("Светлая", "", MenuAction::Theme(ThemePreference::Light)),
-    item("Тёмная", "", MenuAction::Theme(ThemePreference::Dark)),
-];
+/// Подменю берётся из реестра семейных тем и строится один раз.
+fn theme_submenu() -> &'static [MenuEntry] {
+    static THEMES: std::sync::OnceLock<Vec<MenuEntry>> = std::sync::OnceLock::new();
+    THEMES
+        .get_or_init(|| {
+            ThemePreference::options()
+                .iter()
+                .map(|&(preference, title)| item(title, "", MenuAction::Theme(preference)))
+                .collect()
+        })
+        .as_slice()
+}
 
 /// «Вид → Шрифт»: один кегль на всё окно. «Системный» стоит первым и по
-/// умолчанию — его задаёт ОС через общий `native-theme-gpui`; малый/средний/
+/// умолчанию — его задаёт ОС через общий `gpui-kit-theme`; малый/средний/
 /// большой остаются явным ручным переопределением.
 const FONT_SUBMENU: [MenuEntry; 4] = [
     item("Системный", "", MenuAction::Font(FontScale::System)),
@@ -1525,35 +1613,42 @@ const FONT_SUBMENU: [MenuEntry; 4] = [
     item("Большой", "", MenuAction::Font(FontScale::Large)),
 ];
 
-const VIEW_MENU: [MenuEntry; 23] = [
-    item("Крупные значки", "Ctrl+1", MenuAction::ViewLargeIcons),
-    item("Мелкие значки", "Ctrl+2", MenuAction::ViewSmallIcons),
-    item("Список", "Ctrl+3", MenuAction::ViewList),
-    item("Таблица", "Ctrl+4", MenuAction::ViewDetails),
-    SEPARATOR,
-    item("Имя", "Ctrl+F3", MenuAction::SortName),
-    item("Тип", "Ctrl+F4", MenuAction::SortType),
-    item("Изменён", "Ctrl+F5", MenuAction::SortModified),
-    item("Размер", "Ctrl+F6", MenuAction::SortSize),
-    soon("Без сортировки", "Ctrl+F7"),
-    SEPARATOR,
-    soon("Плоский режим", ""),
-    item("2 Панели", "F9", MenuAction::TwoPanels),
-    submenu("Панели инструментов", &TOOLBAR_SUBMENU),
-    item("Открыть корневую папку", "\\", MenuAction::GoRoot),
-    item(
-        "Переход на один уровень вверх",
-        "Backspace",
-        MenuAction::GoUp,
-    ),
-    soon("История папок...", "Alt+F12"),
-    item("Обновить", "Ctrl+R", MenuAction::Refresh),
-    SEPARATOR,
-    soon("Автообновление", ""),
-    SEPARATOR,
-    submenu("Тема", &THEME_SUBMENU),
-    submenu("Шрифт", &FONT_SUBMENU),
-];
+fn view_menu() -> &'static [MenuEntry] {
+    static VIEW_MENU: std::sync::OnceLock<Vec<MenuEntry>> = std::sync::OnceLock::new();
+    VIEW_MENU
+        .get_or_init(|| {
+            vec![
+                item("Крупные значки", "Ctrl+1", MenuAction::ViewLargeIcons),
+                item("Мелкие значки", "Ctrl+2", MenuAction::ViewSmallIcons),
+                item("Список", "Ctrl+3", MenuAction::ViewList),
+                item("Таблица", "Ctrl+4", MenuAction::ViewDetails),
+                SEPARATOR,
+                item("Имя", "Ctrl+F3", MenuAction::SortName),
+                item("Тип", "Ctrl+F4", MenuAction::SortType),
+                item("Изменён", "Ctrl+F5", MenuAction::SortModified),
+                item("Размер", "Ctrl+F6", MenuAction::SortSize),
+                soon("Без сортировки", "Ctrl+F7"),
+                SEPARATOR,
+                soon("Плоский режим", ""),
+                item("2 Панели", "F9", MenuAction::TwoPanels),
+                submenu("Панели инструментов", &TOOLBAR_SUBMENU),
+                item("Открыть корневую папку", "\\", MenuAction::GoRoot),
+                item(
+                    "Переход на один уровень вверх",
+                    "Backspace",
+                    MenuAction::GoUp,
+                ),
+                soon("История папок...", "Alt+F12"),
+                item("Обновить", "Ctrl+R", MenuAction::Refresh),
+                SEPARATOR,
+                soon("Автообновление", ""),
+                SEPARATOR,
+                submenu("Тема", theme_submenu()),
+                submenu("Шрифт", &FONT_SUBMENU),
+            ]
+        })
+        .as_slice()
+}
 
 /// «Избранное → Добавить папку в избранное как»: ячейки 0..9.
 const FAVORITES_ADD_SUBMENU: [MenuEntry; 10] = [
@@ -1668,7 +1763,7 @@ pub(crate) fn menu_entries(menu: TopMenu) -> &'static [MenuEntry] {
     match menu {
         TopMenu::File => &FILE_MENU,
         TopMenu::Edit => &EDIT_MENU,
-        TopMenu::View => &VIEW_MENU,
+        TopMenu::View => view_menu(),
         TopMenu::Favorites => &FAVORITES_MENU,
         TopMenu::Service => &SERVICE_MENU,
         TopMenu::Help => &HELP_MENU,
@@ -1887,7 +1982,7 @@ impl MainWindow {
 mod tests_menu {
     // Не `super::*`: он тянет макрос `test` из prelude кита, и `#[test]`
     // уходит в рекурсию. Импортируем только нужные имена.
-    use super::{MenuAction, MenuState, VIEW_MENU, menu_action_checked};
+    use super::{MenuAction, MenuState, menu_action_checked, view_menu};
     use crate::prelude::{FontScale, SortKey, ThemePreference, ViewMode};
 
     fn state() -> MenuState {
@@ -1906,28 +2001,21 @@ mod tests_menu {
 
     #[test]
     fn view_menu_has_all_theme_choices() {
-        let theme = VIEW_MENU
+        let theme = view_menu()
             .iter()
             .find(|entry| entry.label == "Тема")
             .expect("Вид → Тема");
-        assert_eq!(theme.children.len(), 3);
-        assert_eq!(
-            theme.children[0].action,
-            Some(MenuAction::Theme(ThemePreference::System))
-        );
-        assert_eq!(
-            theme.children[1].action,
-            Some(MenuAction::Theme(ThemePreference::Light))
-        );
-        assert_eq!(
-            theme.children[2].action,
-            Some(MenuAction::Theme(ThemePreference::Dark))
-        );
+        let options = ThemePreference::options();
+        assert_eq!(theme.children.len(), options.len());
+        for (entry, &(preference, title)) in theme.children.iter().zip(options) {
+            assert_eq!(entry.label, title);
+            assert_eq!(entry.action, Some(MenuAction::Theme(preference)));
+        }
     }
 
     #[test]
     fn view_menu_has_font_sizes() {
-        let font = VIEW_MENU
+        let font = view_menu()
             .iter()
             .find(|entry| entry.label == "Шрифт")
             .expect("Вид → Шрифт");

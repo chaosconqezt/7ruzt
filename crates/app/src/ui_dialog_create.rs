@@ -178,7 +178,7 @@ fn create_row_w(
                 .w(px(label_w))
                 .flex_none()
                 .whitespace_nowrap()
-                .text_sm()
+                .text_body()
                 .text_color(if enabled { c.fg } else { c.muted })
                 .child(label),
         )
@@ -216,7 +216,7 @@ fn soon_row_w(
                 .w(px(label_w))
                 .flex_none()
                 .whitespace_nowrap()
-                .text_sm()
+                .text_body()
                 .text_color(c.muted)
                 .child(format!("✕ {label}")),
         )
@@ -801,6 +801,7 @@ fn combo_field(
     target: HistoryTarget,
     c: &Colors,
     weak: WeakEntity<MainWindow>,
+    window: &Window,
     cx: &App,
 ) -> impl IntoElement {
     let popover = {
@@ -814,10 +815,9 @@ fn combo_field(
             .open(open)
             .flex_none()
             .trigger(
-                Button::new((id, 1u32))
-                    .icon(IconName::ChevronDown)
+                gpui_kit_theme::controls::compact_icon_button((id, 1u32), IconName::ChevronDown)
                     .tooltip("Недавние значения")
-                    .native_button(cx, NativeButtonKind::Ghost)
+                    .ghost()
                     .control_size()
                     .tab_stop(false),
             )
@@ -829,14 +829,14 @@ fn combo_field(
                 });
             })
             .content(move |_state, _window, cx| {
-                let c = Colors::new(cx.theme());
+                let c = Colors::new(cx);
                 let mut list = v_flex().p_1().gap_0p5();
                 if history_c.is_empty() {
                     list = list.child(
                         div()
                             .px_2()
                             .py_1()
-                            .text_sm()
+                            .text_body()
                             .text_color(c.muted)
                             .child("Пока пусто"),
                     );
@@ -850,10 +850,10 @@ fn combo_field(
                             .id((id_c, index as u64))
                             .w_full()
                             .cursor_pointer()
-                            .rounded_sm()
+                            .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
                             .px_2()
                             .py_1()
-                            .text_sm()
+                            .text_body()
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .hover(move |this| this.bg(c.hover()))
@@ -871,33 +871,30 @@ fn combo_field(
                     .w(px(380.))
                     .max_h(px(240.))
                     .overflow_hidden()
-                    .bg(c.bg)
+                    .bg(c.palette.panel)
                     .border_1()
                     .border_color(c.border)
-                    .rounded_sm()
-                    .shadow_lg()
+                    .rounded(px(gpui_kit_theme::RADIUS_SURFACE))
                     .child(list)
                     .into_any_element()
             })
     };
 
-    h_flex()
-        .h_6()
-        .w_full()
-        .border_1()
-        .border_color(c.border)
-        .rounded_sm()
-        .overflow_hidden()
-        .child(
-            div().flex_1().min_w(px(0.)).h_full().child(
-                control_input(cx, input)
-                    .w_full()
-                    .h_full()
-                    // Рамку рисует контейнер, иначе на фокусе будет вторая.
-                    .bordered(false),
-            ),
-        )
-        .child(popover)
+    let focused = input.read(cx).focus_handle(cx).is_focused(window);
+    gpui_kit_theme::controls::field_frame(
+        &c.palette,
+        focused,
+        false,
+        h_flex()
+            .w_full()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(gpui_kit_theme::controls::frameless_input(input)),
+            )
+            .child(popover),
+    )
 }
 
 impl MainWindow {
@@ -946,12 +943,13 @@ impl MainWindow {
 }
 
 impl MainWindow {
-    pub(crate) fn dialog_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn dialog_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(Modal::Create(dialog)) = &self.modal else {
             return div().into_any_element();
         };
 
-        let c = Colors::new(cx.theme());
+        let mut c = Colors::new(cx);
+        c.window_active = window.is_window_active();
         let encrypt_names = dialog.encrypt_names;
         let show_password = dialog.show_password;
         let compress_open = dialog.compress_open;
@@ -1009,11 +1007,12 @@ impl MainWindow {
 
         let weak = cx.entity().downgrade();
 
-        let input = |state: &Entity<InputState>| control_input(cx, state).w_full();
+        let input =
+            |state: &Entity<InputState>, disabled| framed_input(cx, window, state, disabled);
         let select = |state: &CreateSelect, disabled: bool| {
             Select::new(state)
                 .control_size()
-                .native_text(cx, geometry::select)
+                .text_body()
                 .w_full()
                 .disabled(disabled)
         };
@@ -1037,7 +1036,7 @@ impl MainWindow {
                     .child(
                         div()
                             .flex_1()
-                            .text_sm()
+                            .text_body()
                             .text_color(c.muted)
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -1048,7 +1047,7 @@ impl MainWindow {
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(60.)).flex_none().text_sm().child("Архив:"))
+                    .child(div().w(px(60.)).flex_none().text_body().child("Архив:"))
                     .child(div().flex_1().min_w(px(0.)).child(combo_field(
                         "dlg-create-archive",
                         &dialog.archive,
@@ -1057,10 +1056,11 @@ impl MainWindow {
                         HistoryTarget::Archive,
                         &c,
                         weak.clone(),
+                        window,
                         cx,
                     )))
                     .child(
-                        dialog_button(cx, "dlg-archive-browse", "…")
+                        gpui_kit_theme::controls::text_button("dlg-archive-browse", "…")
                             .tooltip("Выбрать папку")
                             .tab_stop(false)
                             .on_click(cx.listener(|this, _event, window, cx| {
@@ -1125,7 +1125,7 @@ impl MainWindow {
                     .child(
                         div()
                             .flex_none()
-                            .text_sm()
+                            .text_body()
                             .text_color(c.muted)
                             .child(format!("/ {hardware_threads}")),
                     ),
@@ -1146,7 +1146,7 @@ impl MainWindow {
                             div()
                                 .w(px(220.))
                                 .flex_none()
-                                .text_sm()
+                                .text_body()
                                 .text_color(c.muted)
                                 .child(compress_memory_info),
                         ),
@@ -1161,7 +1161,7 @@ impl MainWindow {
                     .items_center()
                     .justify_end()
                     .pr_2()
-                    .text_sm()
+                    .text_body()
                     .child(decompress_memory),
                 &c,
             ))
@@ -1170,7 +1170,7 @@ impl MainWindow {
                     .gap_1()
                     .child(
                         div()
-                            .text_sm()
+                            .text_body()
                             .child("Разбить на тома размером (в байтах):"),
                     )
                     .child(combo_field(
@@ -1181,20 +1181,20 @@ impl MainWindow {
                         HistoryTarget::Volume,
                         &c,
                         weak.clone(),
+                        window,
                         cx,
                     )),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(div().text_sm().child("Параметры:"))
-                    .child(input(&dialog.params)),
+                    .child(div().text_body().child("Параметры:"))
+                    .child(input(&dialog.params, false)),
             )
-            .child(
-                h_flex()
-                    .pt_1()
-                    .child(dialog_button(cx, "dlg-create-options-btn", "Настройки")),
-            );
+            .child(h_flex().pt_1().child(gpui_kit_theme::controls::text_button(
+                "dlg-create-options-btn",
+                "Настройки",
+            )));
 
         let right = v_flex()
             .w(px(380.))
@@ -1215,10 +1215,9 @@ impl MainWindow {
                 &c,
             ))
             .child(
-                GroupBox::new()
-                    .id("dlg-create-options")
-                    .outline()
-                    .title(div().text_sm().text_color(c.muted).child("Опции"))
+                gpui_kit_theme::controls::section_card(&c.palette)
+                    .gap_2()
+                    .child(div().text_body().text_color(c.muted).child("Опции"))
                     .child(
                         v_flex()
                             .gap_2()
@@ -1256,10 +1255,9 @@ impl MainWindow {
                     ),
             )
             .child(
-                GroupBox::new()
-                    .id("dlg-create-enc")
-                    .outline()
-                    .title(div().text_sm().text_color(c.muted).child("Шифрование"))
+                gpui_kit_theme::controls::section_card(&c.palette)
+                    .gap_2()
+                    .child(div().text_body().text_color(c.muted).child("Шифрование"))
                     .child(
                         v_flex()
                             .gap_2()
@@ -1267,14 +1265,14 @@ impl MainWindow {
                                 120.,
                                 "Введите пароль:",
                                 encryption_enabled,
-                                input(&dialog.password).disabled(!encryption_enabled),
+                                input(&dialog.password, !encryption_enabled),
                                 &c,
                             ))
                             .child(option_row_w(
                                 120.,
                                 "Повторите пароль:",
                                 encryption_enabled,
-                                input(&dialog.repeat).disabled(!encryption_enabled),
+                                input(&dialog.repeat, !encryption_enabled),
                                 &c,
                             ))
                             .child(
@@ -1324,8 +1322,6 @@ impl MainWindow {
             );
 
         let body = v_flex()
-            .px_4()
-            .py_3()
             .gap_3()
             .child(archive_row)
             .child(h_flex().items_start().gap_6().child(left).child(right))
@@ -1333,29 +1329,24 @@ impl MainWindow {
             // легко не заметить, а кнопка OK при этом остаётся живой.
             .children(dialog.error.clone().map(|text| {
                 div()
-                    .text_sm()
+                    .text_body()
                     .text_color(c.error())
                     .whitespace_normal()
                     .child(text)
             }));
 
-        let footer = h_flex()
-            .items_center()
-            .justify_end()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(c.border)
-            .child(dialog_button(cx, "dlg-create", "OK").on_click(cx.listener(
-                |this, _event, window, cx| {
-                    this.submit_create(cx);
-                    if this.modal.is_none() {
-                        window.focus(&this.focus, cx);
-                    }
-                    cx.notify();
-                },
-            )))
+        let footer = gpui_kit_theme::dialog::footer(&c.palette)
+            .child(
+                dialog_button(cx, "dlg-create", "OK")
+                    .primary()
+                    .on_click(cx.listener(|this, _event, window, cx| {
+                        this.submit_create(cx);
+                        if this.modal.is_none() {
+                            window.focus(&this.focus, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
             .child(
                 dialog_button(cx, "dlg-cancel", "Отмена").on_click(cx.listener(
                     |this, _event, window, cx| {
@@ -1376,6 +1367,7 @@ impl MainWindow {
                 body,
                 footer,
                 &c,
+                &self.modal_scroll,
             ),
         )
         .into_any_element()

@@ -44,22 +44,16 @@ pub(crate) use gpui_kit::component::Sizable;
 pub(crate) use gpui_kit::component::WindowExt;
 pub(crate) use gpui_kit::component::button::{Button, ButtonVariants};
 pub(crate) use gpui_kit::component::checkbox::Checkbox;
-pub(crate) use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants};
 pub(crate) use gpui_kit::component::input::{Input, InputEvent, InputState};
 pub(crate) use gpui_kit::component::list::ListItem;
 pub(crate) use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-pub(crate) use gpui_kit::component::progress::Progress as ProgressBar;
 pub(crate) use gpui_kit::component::radio::{Radio, RadioGroup};
 pub(crate) use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 pub(crate) use gpui_kit::component::searchable_list::SearchableVec;
 pub(crate) use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-pub(crate) use gpui_kit::component::skeleton::Skeleton;
-pub(crate) use gpui_kit::component::spinner::Spinner;
-pub(crate) use gpui_kit::component::status_bar::StatusBar;
-pub(crate) use gpui_kit::component::toolbar::Toolbar;
 pub(crate) use gpui_kit::component::tooltip::Tooltip;
 pub(crate) use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
-pub(crate) use gpui_kit::component::{ActiveTheme, Disableable, Icon, IndexPath};
+pub(crate) use gpui_kit::component::{ActiveTheme, Disableable, Icon, IndexPath, TitleBar};
 pub(crate) use gpui_kit::prelude::FluentBuilder;
 pub(crate) use gpui_kit::*;
 
@@ -115,22 +109,21 @@ fn main() {
     let quit_after = launch.quit_after;
 
     let title = launch.title();
+    let mut titlebar = TitleBar::title_bar_options();
+    titlebar.title = Some(title.clone().into());
     let options = WindowOptions {
-        titlebar: Some(TitlebarOptions {
-            title: Some(title.into()),
-            ..Default::default()
-        }),
+        titlebar: Some(titlebar),
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(10.), px(10.)),
             size(px(1000.), px(640.)),
         ))),
-        ..Default::default()
+        ..TitleBar::window_options()
     };
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     app.run(move |cx| {
+        // `gpui_kit::init` уже инициализирует и base, и component.
         gpui_kit::init(cx);
-        gpui_kit::component::init(cx);
         // Tab в gpui-base занят переходом по фокусу. Наш биндинг в контексте
         // окна перекрывает его: в 7-Zip FM Tab переключает панели.
         cx.bind_keys([
@@ -467,11 +460,13 @@ impl Launch {
                         right = Some(PathBuf::from(value));
                         two_panel = true;
                     } else if let Some(value) = arg.strip_prefix("--theme=") {
-                        theme = match value.trim().to_lowercase().as_str() {
-                            "light" => ThemePreference::Light,
-                            "dark" | "black" | "carbon" => ThemePreference::Dark,
-                            _ => ThemePreference::System,
+                        let id = value.trim().to_lowercase();
+                        let id = if matches!(id.as_str(), "black" | "carbon") {
+                            "dark"
+                        } else {
+                            &id
                         };
+                        theme = ThemePreference::from_id_or_default(id);
                     } else if let Some(value) = arg.strip_prefix("--font=") {
                         font = match value.trim().to_lowercase().as_str() {
                             "system" | "sys" | "системный" => FontScale::System,
@@ -660,20 +655,22 @@ mod tests_launch {
     #[test]
     fn theme_flag_parses_and_defaults_to_system() {
         let dark = Launch::parse(args(&["--theme=dark"]), true);
-        assert_eq!(dark.theme.as_str(), "dark");
+        assert_eq!(dark.theme.id(), "dark");
+        let gray = Launch::parse(args(&["--theme=gray"]), true);
+        assert_eq!(gray.theme.id(), "gray");
         let carbon = Launch::parse(args(&["--theme=carbon"]), true);
-        assert_eq!(carbon.theme.as_str(), "dark");
+        assert_eq!(carbon.theme.id(), "dark");
         let light = Launch::parse(args(&["--theme=LIGHT"]), true);
-        assert_eq!(light.theme.as_str(), "light");
+        assert_eq!(light.theme.id(), "light");
         // Брендовые палитры удалены: прежние значения не включают тему.
         let blackout = Launch::parse(args(&["--theme=blackout"]), true);
-        assert_eq!(blackout.theme.as_str(), "system");
+        assert_eq!(blackout.theme.id(), "system");
         let pony = Launch::parse(args(&["--theme=pony"]), true);
-        assert_eq!(pony.theme.as_str(), "system");
+        assert_eq!(pony.theme.id(), "system");
         let unknown = Launch::parse(args(&["--theme=xp"]), true);
-        assert_eq!(unknown.theme.as_str(), "system");
+        assert_eq!(unknown.theme.id(), "system");
         let default = Launch::parse(args(&[]), true);
-        assert_eq!(default.theme.as_str(), "system");
+        assert_eq!(default.theme.id(), "system");
     }
 
     #[test]

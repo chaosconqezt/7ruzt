@@ -54,3 +54,19 @@ pub use run::{
     RunOutcome, build_args as build_hash_args, hash_files, parse_report as parse_hash_report,
     run_7z, run_7z_captured,
 };
+
+/// Вендоренный 7-Zip для тестов, которым нужно запускать его по-настоящему.
+///
+/// Лежит рядом с профилем сборки, но расположение самого тестового бинарника
+/// зависит от версии cargo: старые кладут его в `deps`, новые — в
+/// `build/<пакет>/<хеш>/out`. Поэтому не считаем глубину, а идём вверх до
+/// первого найденного файла.
+#[cfg(test)]
+pub(crate) fn test_7z() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let name = if cfg!(windows) { "7z.exe" } else { "7zz" };
+    exe.ancestors()
+        .skip(1)
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+}
