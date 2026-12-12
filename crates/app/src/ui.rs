@@ -1,7 +1,7 @@
 use crate::prelude::*;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::base::Selectable as _;
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
+use gpui_kit::component::menu::DropdownMenu as _;
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -142,7 +142,11 @@ impl Render for MainWindow {
                         .h(px(h))
                         .border_1()
                         .border_color(c.primary)
-                        .bg(c.primary.opacity(0.15))
+                        // Резиновая рамка выделения — тинт выбора, а не цвет.
+                        .bg(gpui_kit_theme::tint(
+                            c.primary,
+                            gpui_kit_theme::TINT_SELECTED,
+                        ))
                         .into_any_element(),
                 );
             }
@@ -321,7 +325,7 @@ impl MainWindow {
                 ("tool", index),
                 v_flex()
                     .items_center()
-                    .gap_0p5()
+                    .gap(gpui_kit_theme::GAP_XXS)
                     .child(
                         div()
                             .flex_none()
@@ -381,7 +385,7 @@ impl MainWindow {
                 .px_2()
                 .py_1()
                 .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
-                .bg(c.error().opacity(0.12))
+                .bg(gpui_kit_theme::tint(c.error(), gpui_kit_theme::TINT_HOVER))
                 .text_color(c.error())
                 .whitespace_normal()
                 .child(error)
@@ -495,8 +499,10 @@ impl MainWindow {
                 .child(
                     div()
                         .flex_none()
+                        // Хвост автодополнения — вторичная строка: один
+                        // семейный шаг приглушения, а не своё число.
                         .text_color(c.muted)
-                        .opacity(0.8)
+                        .opacity(gpui_kit_theme::OPACITY_DIM)
                         .child(suffix),
                 )
         });
@@ -568,7 +574,7 @@ impl MainWindow {
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .py_0p5()
+                    .py(gpui_kit_theme::GAP_XXS)
                     .child(
                         gpui_kit_theme::controls::compact_icon_button(
                             ("go-up", panel_index),
@@ -790,7 +796,11 @@ fn address_dropdown_view(
             h_flex()
                 .items_center()
                 .gap_1()
-                .pl(px(6. + entry.depth() as f32 * 14.))
+                // Отступ дерева — ступень семейной сетки на уровень (`GAP_S`
+                // плюс `GAP_M` на глубину), в rem окна, а не своё число.
+                .pl(px(theme::rem()
+                    * (gpui_kit_theme::GAP_S_REMS
+                        + entry.depth() as f32 * gpui_kit_theme::GAP_M_REMS)))
                 .child(div().w_4().flex_none().text_color(c.muted).child(arrow))
                 .child(label),
         )
@@ -1067,7 +1077,7 @@ impl MainWindow {
         let selected = self.theme_pref.normalize();
         let view = cx.entity();
         let button =
-            gpui_kit_theme::controls::compact_icon_button("title-theme", selected.icon_name())
+            gpui_kit_theme::controls::caption_icon_button("title-theme", selected.icon_name())
                 .tooltip(format!("Тема: {}", selected.label()))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, _cx| {
                     for &(preference, title) in ThemePreference::options() {
@@ -1269,7 +1279,8 @@ impl MainWindow {
         h_flex()
             .items_center()
             .gap_2()
-            .opacity(0.55)
+            // Вторичная строка: один семейный шаг приглушения.
+            .opacity(gpui_kit_theme::OPACITY_DIM)
             .child(
                 div()
                     .w(px(14.))

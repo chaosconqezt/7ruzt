@@ -830,7 +830,7 @@ fn combo_field(
             })
             .content(move |_state, _window, cx| {
                 let c = Colors::new(cx);
-                let mut list = v_flex().p_1().gap_0p5();
+                let mut list = v_flex().p_1().gap(gpui_kit_theme::GAP_XXS);
                 if history_c.is_empty() {
                     list = list.child(
                         div()
@@ -1027,7 +1027,7 @@ impl MainWindow {
         };
 
         let archive_row = v_flex()
-            .gap_0p5()
+            .gap(gpui_kit_theme::GAP_XXS)
             .child(
                 h_flex()
                     .items_center()
@@ -1133,7 +1133,7 @@ impl MainWindow {
             ))
             .child(
                 v_flex()
-                    .gap_0p5()
+                    .gap(gpui_kit_theme::GAP_XXS)
                     .child(create_row_w(
                         220.,
                         "Объем памяти для упаковки:",

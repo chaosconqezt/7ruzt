@@ -516,8 +516,19 @@ impl Panel {
             let offset = f32::from(state.base_handle.offset().y);
             f32::from(position.y) - f32::from(bounds.top()) - offset
         };
-        let anchor_row = self.entry_at(position);
-        let started_on_empty = self.below_rows(position.y);
+        // В сетке якорь — клетка, а не существующая запись: нажатие на
+        // пустом месте за последней строкой/колонкой тоже должно начинать
+        // рамку оттуда, а не из последнего файла.
+        let anchor_row = if self.view_mode.is_grid() {
+            self.grid_cell_at(position)
+        } else {
+            self.entry_at(position)
+        };
+        // В сетке пустым считается и место в неполном последнем ряду,
+        // а не только полоса под сеткой.
+        let started_on_empty = self.below_rows(position.y)
+            || (self.view_mode.is_grid()
+                && anchor_row.map_or(true, |index| index >= self.entries.len()));
         self.rubber = Some(RubberBand {
             start: position,
             current: position,
@@ -550,17 +561,25 @@ impl Panel {
         // рамкой не выделить.
         self.rubber_auto_scroll(position.y);
 
-        let Some(band) = self.rubber.as_ref() else {
+        let Some((anchor, base)) = self
+            .rubber
+            .as_ref()
+            .map(|band| (band.anchor_row, band.base.clone()))
+        else {
             return;
         };
-        let anchor = band.anchor_row;
-        let base = band.base.clone();
-        let Some(last) = self.entry_at(position) else {
+        let anchor: Option<usize> = anchor;
+        let is_grid = self.view_mode.is_grid();
+        let last = if is_grid {
+            self.grid_cell_at(position)
+        } else {
+            self.entry_at(position)
+        };
+        let Some(last) = last else {
             return;
         };
 
         self.selection = base;
-        let is_grid = self.view_mode.is_grid();
         let cols = self.grid_columns().max(1);
         let total = self.entries.len();
         let selection = Arc::make_mut(&mut self.selection);
@@ -579,7 +598,9 @@ impl Panel {
                 selection.insert(index);
             }
         }
-        self.active = Some(last);
+        // `last` — клетка/строка под курсором, она может быть за последним
+        // объектом; active всегда должен оставаться реальным индексом.
+        self.active = Some(last.min(total.saturating_sub(1)));
     }
 
     /// Прокрутка списка, когда рамку тянут к верхнему или нижнему краю.
@@ -640,31 +661,46 @@ impl Panel {
         y >= top + px(height)
     }
 
-    /// Объект под точкой окна.
+    /// Клетка сетки под точкой, без приведения к существующим записям.
     ///
-    /// В таблице и списке — по вертикали, в сетке значков ещё и по колонке.
-    pub(crate) fn entry_at(&self, position: Point<Pixels>) -> Option<usize> {
+    /// Строку не ограничиваем числом рядов: рамка может начаться или
+    /// закончиться на пустом месте под сеткой. Колонку ограничиваем числом
+    /// колонок, чтобы точка правее сетки не «переехала» в следующий ряд.
+    fn grid_cell_at(&self, position: Point<Pixels>) -> Option<usize> {
         if self.entries.is_empty() {
             return None;
         }
         let state = self.list_scroll.0.borrow();
         let bounds = state.base_handle.bounds();
         let top = f32::from(bounds.top() + state.base_handle.offset().y);
+        let columns = self.grid_columns().max(1);
+        let tile_w = theme::tile_width(self.view_mode);
+        let tile_h = theme::tile_height(self.view_mode);
+        let row = ((f32::from(position.y) - top) / tile_h).floor().max(0.0) as usize;
+        let column = ((f32::from(position.x) - f32::from(bounds.left())) / tile_w)
+            .floor()
+            .max(0.0) as usize;
+        Some(row * columns + column.min(columns - 1))
+    }
 
-        if self.view_mode.is_grid() {
-            let columns = self.grid_columns().max(1);
-            let tile_w = theme::tile_width(self.view_mode);
-            let tile_h = theme::tile_height(self.view_mode);
-            let row = ((f32::from(position.y) - top) / tile_h).floor().max(0.0) as usize;
-            let column = ((f32::from(position.x) - f32::from(bounds.left())) / tile_w)
-                .floor()
-                .max(0.0) as usize;
-            let index = row * columns + column.min(columns - 1);
-            Some(index.min(self.entries.len() - 1))
-        } else {
-            let index = ((f32::from(position.y) - top) / theme::row_h()).floor();
-            Some(index.clamp(0.0, (self.entries.len() - 1) as f32) as usize)
+    /// Объект под точкой окна.
+    ///
+    /// В таблице и списке — по вертикали, в сетке значков ещё и по колонке.
+    /// Точка вне данных даёт ближайший объект: так работают меню, drop и клик.
+    pub(crate) fn entry_at(&self, position: Point<Pixels>) -> Option<usize> {
+        if self.entries.is_empty() {
+            return None;
         }
+        if self.view_mode.is_grid() {
+            return self
+                .grid_cell_at(position)
+                .map(|index: usize| index.min(self.entries.len() - 1));
+        }
+        let state = self.list_scroll.0.borrow();
+        let bounds = state.base_handle.bounds();
+        let top = f32::from(bounds.top() + state.base_handle.offset().y);
+        let index = ((f32::from(position.y) - top) / theme::row_h()).floor();
+        Some(index.clamp(0.0, (self.entries.len() - 1) as f32) as usize)
     }
 
     /// Прямоугольник рамки протяжки в координатах окна.
@@ -918,5 +954,16 @@ mod tests_select {
         // Тянем снизу вверх справа налево: от 6 до 1.
         let indices = grid_selection_indices(6, 1, 4, 12);
         assert_eq!(indices, vec![1, 2, 5, 6]);
+    }
+
+    #[test]
+    fn grid_selection_from_empty_space_below_keeps_column() {
+        // 4 колонки, 10 объектов. Нажали под сеткой в колонке 1 (ряд 5),
+        // тянем в ряд 1, колонку 2. Раньше entry_at схлопывал якорь в
+        // последний индекс, и рамка строилась от правого нижнего угла.
+        let first = 5 * 4 + 1;
+        let last = 4 + 2;
+        let indices = grid_selection_indices(first, last, 4, 10);
+        assert_eq!(indices, vec![5, 6, 9]);
     }
 }

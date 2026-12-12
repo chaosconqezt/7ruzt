@@ -9,7 +9,7 @@ rust-version = "1.100.1"
 
 [workspace.dependencies]
 # Один крейт — весь UI-стек. Версия одна на всю семью.
-gpui-kit = "0.12.0"
+gpui-kit = "0.13.0"
 # Семейная тема: палитра, типографика, плотность, радиусы, focus и shadow.
 # Локальный крейт семейства; читает оформление ОС и ставит тему в gpui-kit.
 gpui-kit-theme = { path = "../gpui-kit-theme" }

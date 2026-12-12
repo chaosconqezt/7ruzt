@@ -265,7 +265,9 @@ impl MainWindow {
                     .w(px(theme::scrollbar_w()))
                     .h_full()
                     .border_l_1()
-                    .border_color(c.border.opacity(0.6)),
+                    // Заглушка под скроллбар — граница в тинте приглушения:
+                    // она не должна читаться как настоящий разделитель.
+                    .border_color(gpui_kit_theme::tint(c.border, gpui_kit_theme::OPACITY_DIM)),
             )
     }
 
@@ -1301,9 +1303,14 @@ impl MainWindow {
                                 Scrollbar::vertical(&scroll)
                                     .mode(ScrollbarMode::Always)
                                     .styles(|styles| {
-                                        styles
-                                            .track(|track| track.bg(c.bg.opacity(0.)))
-                                            .thumb(|thumb| thumb.bg(c.muted.opacity(0.55)))
+                                        styles.track(|track| track.bg(c.bg.opacity(0.))).thumb(
+                                            |thumb| {
+                                                thumb.bg(gpui_kit_theme::tint(
+                                                    c.muted,
+                                                    gpui_kit_theme::OPACITY_DIM,
+                                                ))
+                                            },
+                                        )
                                     }),
                             ),
                     ),
@@ -1554,7 +1561,6 @@ impl MainWindow {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_1()
             .bg(selection_bg)
             .text_color(foreground)
             .when(!current, |this| this.hover(move |style| style.bg(hover)));
@@ -1575,25 +1581,35 @@ impl MainWindow {
         }
 
         let weak_drag = weak.clone();
-        let tile = tile
-            .on_click(move |event, window, cx| {
-                if renaming {
-                    return;
+        let weak_press = weak.clone();
+        let tile = tile.on_click(move |event, window, cx| {
+            if renaming {
+                return;
+            }
+            let count = event.click_count();
+            let modifiers = event.modifiers();
+            let dragged = match &event {
+                ClickEvent::Mouse(mouse) => {
+                    let dx = f32::from(mouse.up.position.x - mouse.down.position.x);
+                    let dy = f32::from(mouse.up.position.y - mouse.down.position.y);
+                    dx.abs() > DRAG_THRESHOLD || dy.abs() > DRAG_THRESHOLD
                 }
-                let count = event.click_count();
-                let modifiers = event.modifiers();
-                let dragged = match &event {
-                    ClickEvent::Mouse(mouse) => {
-                        let dx = f32::from(mouse.up.position.x - mouse.down.position.x);
-                        let dy = f32::from(mouse.up.position.y - mouse.down.position.y);
-                        dx.abs() > DRAG_THRESHOLD || dy.abs() > DRAG_THRESHOLD
-                    }
-                    _ => false,
-                };
-                let _ = weak.update(cx, |this, cx| {
-                    this.row_clicked(panel_index, index, modifiers, count, dragged, window, cx);
-                });
-            })
+                _ => false,
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.row_clicked(panel_index, index, modifiers, count, dragged, window, cx);
+            });
+        });
+
+        // Перетаскивание — только за значок и имя, как в таблице. Пустые поля
+        // клетки принадлежат списку: протяжка оттуда строит рамку выделения,
+        // а не тащит файл. В крупных значках этих полей больше всего.
+        let object = div()
+            .id(("tile-object", index * 2 + panel_index))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
             .when(!renaming || mode == ViewMode::LargeIcons, |this| {
                 this.child(entry_icon(
                     data.icon.clone(),
@@ -1605,7 +1621,7 @@ impl MainWindow {
             })
             .child(name_part);
 
-        if let Some(files) = &data.drag
+        let object = if let Some(files) = &data.drag
             && !renaming
         {
             let label = if files.len() > 1 {
@@ -1617,20 +1633,49 @@ impl MainWindow {
                 label,
                 files: files.clone(),
             };
-            tile.on_drag(payload, move |payload, _offset, _window, cx| {
-                let _ = weak_drag.update(cx, |this, cx| {
-                    this.activate_panel(panel_index);
-                    this.select_for_drag(panel_index, index);
-                    cx.notify();
-                });
-                cx.new(|_| payload.clone())
-            })
-            .external_drag_payload::<DragFiles>(|payload, _window, _cx| {
-                Some(ExternalDragPayload::Files(FileDragPaths::new(
-                    payload.files.iter().cloned(),
-                )))
-            })
-            .into_any_element()
+            object
+                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    // Нажатие на объект — клик/перетаскивание, а не рамка.
+                    // Останавливаем всплытие, как в таблице: иначе рамка
+                    // запускалась бы даже при протяжке файла.
+                    if !selected
+                        || event.modifiers.control
+                        || event.modifiers.shift
+                        || event.click_count == 2
+                    {
+                        let _ = weak_press.update(cx, |this, cx| {
+                            this.row_clicked(
+                                panel_index,
+                                index,
+                                event.modifiers,
+                                event.click_count,
+                                false,
+                                window,
+                                cx,
+                            );
+                        });
+                    } else {
+                        let _ = weak_press.update(cx, |this, cx| {
+                            this.activate_panel(panel_index);
+                            window.focus(&this.focus, cx);
+                        });
+                    }
+                    cx.stop_propagation();
+                })
+                .on_drag(payload, move |payload, _offset, _window, cx| {
+                    let _ = weak_drag.update(cx, |this, cx| {
+                        this.activate_panel(panel_index);
+                        this.select_for_drag(panel_index, index);
+                        cx.notify();
+                    });
+                    cx.new(|_| payload.clone())
+                })
+                .external_drag_payload::<DragFiles>(|payload, _window, _cx| {
+                    Some(ExternalDragPayload::Files(FileDragPaths::new(
+                        payload.files.iter().cloned(),
+                    )))
+                })
+                .into_any_element()
         } else if let Some(archive) = &data.archive_drag
             && !renaming
         {
@@ -1645,18 +1690,48 @@ impl MainWindow {
                 entries: archive.entries.clone(),
                 encrypted: archive.encrypted,
             };
-            tile.on_drag(payload, move |payload, _offset, _window, cx| {
-                let _ = weak_drag.update(cx, |this, cx| {
-                    this.activate_panel(panel_index);
-                    this.select_for_drag(panel_index, index);
-                    cx.notify();
-                });
-                cx.new(|_| payload.clone())
-            })
-            .into_any_element()
+            object
+                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    // В архивной панели то же правило: нажатие на объект
+                    // выделяет его, протяжка тащит, рамка здесь не заводится.
+                    if !selected
+                        || event.modifiers.control
+                        || event.modifiers.shift
+                        || event.click_count == 2
+                    {
+                        let _ = weak_press.update(cx, |this, cx| {
+                            this.row_clicked(
+                                panel_index,
+                                index,
+                                event.modifiers,
+                                event.click_count,
+                                false,
+                                window,
+                                cx,
+                            );
+                        });
+                    } else {
+                        let _ = weak_press.update(cx, |this, cx| {
+                            this.activate_panel(panel_index);
+                            window.focus(&this.focus, cx);
+                        });
+                    }
+                    cx.stop_propagation();
+                })
+                .on_drag(payload, move |payload, _offset, _window, cx| {
+                    let _ = weak_drag.update(cx, |this, cx| {
+                        this.activate_panel(panel_index);
+                        this.select_for_drag(panel_index, index);
+                        cx.notify();
+                    });
+                    cx.new(|_| payload.clone())
+                })
+                .into_any_element()
         } else {
-            tile.into_any_element()
-        }
+            object.into_any_element()
+        };
+
+        tile.child(object).into_any_element()
     }
 }
 

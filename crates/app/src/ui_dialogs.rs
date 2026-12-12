@@ -832,7 +832,10 @@ impl MainWindow {
                     h_flex()
                         .items_center()
                         .gap_1()
-                        .pl(px(6. + entry.depth() as f32 * 14.))
+                        // Та же ступень, что и в дереве главного окна.
+                        .pl(px(theme::rem()
+                            * (gpui_kit_theme::GAP_S_REMS
+                                + entry.depth() as f32 * gpui_kit_theme::GAP_M_REMS)))
                         .child(div().w_4().flex_none().text_color(c.muted).child(arrow))
                         .child(
                             div()
@@ -1345,7 +1348,7 @@ fn bench_control(
             div()
                 .min_w(px(120.))
                 .px_2()
-                .py_0p5()
+                .py(gpui_kit_theme::GAP_XXS)
                 .border_1()
                 .border_color(c.border)
                 .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
@@ -1396,7 +1399,7 @@ fn bench_freqs(report: &BenchReport, loading: bool, c: &Colors) -> AnyElement {
         for freq in &report.freqs {
             block = block.child(
                 v_flex()
-                    .gap_0p5()
+                    .gap(gpui_kit_theme::GAP_XXS)
                     .child(
                         div()
                             .text_body()
@@ -1590,7 +1593,7 @@ fn bench_stat(label: &'static str, value: String, c: &Colors) -> AnyElement {
 
 /// Подписи системы по центру, как в подвале окна 7-Zip.
 fn bench_info(report: &BenchReport, loading: bool, c: &Colors) -> AnyElement {
-    let mut block = v_flex().items_center().gap_0p5();
+    let mut block = v_flex().items_center().gap(gpui_kit_theme::GAP_XXS);
     let mut any = false;
     for text in [
         report.cpu.clone(),

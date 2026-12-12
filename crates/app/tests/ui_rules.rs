@@ -320,3 +320,70 @@ fn ui_uses_family_controls_and_no_loading_animations() {
         violations.join("\n")
     );
 }
+
+/// **Alphas, spacing and framework-theme reads come from the kit.**
+///
+/// Stage 5 of the family contract (`gpui-kit-theme`): a view has no own
+/// `fade`, no literal `.opacity(0.…)` weight (zero stays a reset), no
+/// half-step spacing helper (`gap_0p5` …) off the `GAP_*` ladder, and no
+/// colour read from `cx.theme()` — colours name family roles through
+/// `Colors`/`active_palette(cx)`. Font families and the rem base are
+/// metrics, not palette roles, so those framework reads stay legal.
+/// Comment lines are prose about the rule, not breaches of it.
+#[test]
+fn alphas_spacing_and_theme_reads_come_from_the_kit() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut violations = Vec::new();
+    for path in rust_files(&root) {
+        let source = fs::read_to_string(&path).expect("read UI source");
+        for (index, line) in source.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            let at = format!("{}:{}", path.display(), index + 1);
+            if line.contains("fade(") {
+                violations.push(format!(
+                    "{at}: `fade(` — a weight comes from the kit (`tint`, `OPACITY_*`, roles), \
+                     not a local recipe"
+                ));
+            }
+            for prop in [
+                "gap", "p", "px", "py", "pl", "pr", "pt", "pb", "m", "mx", "my", "ml", "mr", "mt",
+                "mb",
+            ] {
+                for step in ["0p5", "1p5", "2p5", "3p5"] {
+                    let needle = format!(".{prop}_{step}(");
+                    if line.contains(&needle) {
+                        violations.push(format!(
+                            "{at}: `{needle}` — half-step spacing; name it with a `GAP_*` ladder token"
+                        ));
+                    }
+                }
+            }
+            if let Some(start) = line.find(".opacity(") {
+                let rest = &line[start + ".opacity(".len()..];
+                let literal = rest.chars().next().is_some_and(|c| c.is_ascii_digit());
+                let reset = rest.starts_with("0.)") || rest.starts_with("0.0");
+                if literal && !reset {
+                    violations.push(format!(
+                        "{at}: literal alpha in `.opacity(…)` — name it with a kit token or role"
+                    ));
+                }
+            }
+            let metric_read = ["font_size", "font_family", "mono_font_family", "mono_font_size", "line_height"]
+                .iter()
+                .any(|member| line.contains(member));
+            if line.contains("cx.theme()") && !metric_read {
+                violations.push(format!(
+                    "{at}: `cx.theme()` colour read — name the family role via `Colors`/`active_palette(cx)` \
+                     (only font/rem metrics stay the framework's)"
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "local look recipes bypassing gpui-kit-theme:\n{}",
+        violations.join("\n")
+    );
+}

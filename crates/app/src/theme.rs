@@ -32,7 +32,7 @@ use gpui_kit::component::Size;
 use gpui_kit::component::Theme;
 use gpui_kit::*;
 pub(crate) use gpui_kit_theme::ThemePreference;
-use gpui_kit_theme::{DROPDOWN_ROW_REMS, ROW_HEIGHT_REMS, TEXT_REMS};
+use gpui_kit_theme::{DROPDOWN_ROW_REMS, ICON_LARGE_PX, ICON_SMALL_PX, ROW_HEIGHT_REMS, TEXT_REMS};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -50,7 +50,11 @@ pub(crate) enum FontScale {
     Large,
 }
 
-/// База ручных ступеней: 12 px (9 pt) при 100 %.
+/// База ручных ступеней — 9 pt, то есть 12 px при 100 %.
+///
+/// Это физическая ступень, а не кегль интерфейса: системный кегль приходит из
+/// семейной темы (`TEXT_REMS`), а ручные ступени — надстройка пользователя над
+/// теми же 12 px. Ниже — [`MIN_BODY_PX`], чтобы системный шрифт не стал мельче.
 const MANUAL_BODY_PX: f32 = 12.0;
 /// Шаг ручных ступеней: 1 pt.
 const MANUAL_STEP_PX: f32 = 4.0 / 3.0;
@@ -190,13 +194,14 @@ pub(crate) fn scrollbar_w() -> f32 {
     snap(rem() * 1.1)
 }
 
-/// Размеры значков Windows 11:
-/// - Таблица и обычный список: 16×16 px
-/// - Мелкие значки: 16×16 px
-/// - Крупные значки: 32×32 px
-pub const ICON_DETAILS: f32 = 14.0;
-pub const ICON_SMALL: f32 = 14.0;
-pub const ICON_LARGE: f32 = 32.0;
+/// Размеры значков — семейные токены `ICON_SMALL` / `ICON_LARGE`.
+///
+/// Своих чисел здесь нет: значок строки и значок пустого состояния — это роли
+/// семьи, а не решение программы. Проекция нужна лишь потому, что метрики
+/// окна читаются без `Context` (попадание мышью, виртуализация).
+pub const ICON_DETAILS: f32 = ICON_SMALL_PX;
+pub const ICON_SMALL: f32 = ICON_SMALL_PX;
+pub const ICON_LARGE: f32 = ICON_LARGE_PX;
 
 /// Клетка значка в режимах «крупные/мелкие значки».
 ///
@@ -255,11 +260,15 @@ pub struct Colors {
 }
 
 impl Colors {
+    /// Единственный адаптер семейной палитры в цвета окна.
+    ///
+    /// Все роли — семейные, включая `overlay` (затемнение под модальным
+    /// слоем): фреймворковая тема здесь не читается.
     pub fn new(cx: &App) -> Self {
-        Self::from_palette(&gpui_kit_theme::active_palette(cx), cx.theme().overlay)
+        Self::from_palette(&gpui_kit_theme::active_palette(cx))
     }
 
-    fn from_palette(theme: &gpui_kit_theme::Palette, overlay: Hsla) -> Self {
+    fn from_palette(theme: &gpui_kit_theme::Palette) -> Self {
         Self {
             palette: *theme,
             window_active: true,
@@ -273,7 +282,7 @@ impl Colors {
             list_head: theme.chrome,
             list_hover: theme.row_hover,
             list_active: theme.row_selected,
-            overlay,
+            overlay: theme.overlay,
         }
     }
 
@@ -303,13 +312,16 @@ impl Colors {
     }
 
     /// Строка-цель перетаскивания: заметнее выделения, но на том же акценте.
+    ///
+    /// Ступень лестницы, а не число: `OPACITY_DISABLED` — самый сильный
+    /// полутон семьи, поэтому цель перетаскивания читается поверх любой панели.
     pub fn drop_target(&self) -> Hsla {
-        self.primary.opacity(0.35)
+        gpui_kit_theme::tint(self.primary, gpui_kit_theme::OPACITY_DISABLED)
     }
 
     /// Панель, готовая принять файлы: общий фон цели перетаскивания.
     pub fn drop_zone(&self) -> Hsla {
-        self.primary.opacity(0.10)
+        gpui_kit_theme::tint(self.primary, gpui_kit_theme::TINT_HOVER)
     }
 }
 
