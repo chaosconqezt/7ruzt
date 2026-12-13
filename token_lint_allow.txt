@@ -1,0 +1,27 @@
+# 7ruzt allowances. One line is one decision, the reason is on the line.
+# An allowance removes a finding from the count, never from the code.
+
+# L2 — no colour reads remain to allow: `Colors` is built purely from
+# `active_palette(cx)` roles (overlay included), and every view reads
+# `Colors` or `theme::*`. Only the font/rem metrics below stay framework
+# reads, and token-lint already exempts those members.
+
+# L2 — fonts. A font family is not a palette role and the family palette carries
+# no font, so these two reads stay; they are named here instead of being copied
+# into every view. Finishing this needs one decision in the theme crate: carry
+# the resolved families on `Palette`, or leave fonts to the framework for good.
+crates/app/src/ui.rs        L2  font only: no palette role carries a font family
+crates/app/src/ui_dialogs.rs L2 font only: no palette role carries a font family
+
+# L6 — recorded: menus, dialogs, fields and buttons all come from the kit
+# (ui_rules pilot surfaces 1-3 + hosted-dialog bridge). What stays local is
+# domain composition only: the address-bar completion ghost and folder-tree
+# popover inside the kit field frame, and the folder picker's tree rows.
+crates/app/src/ui.rs L6  recorded: address ghost/dropdown and picker tree are domain content inside kit primitives
+
+# L9 — recorded debt: the hand cursor sits on clickable rows/plates; the
+# family rule is the ordinary arrow everywhere except links (family-ui §13).
+crates/app/src/ui.rs             L9  debt: hand cursor on clickable rows, arrow-only rule pending
+crates/app/src/ui_list.rs        L9  debt: hand cursor on clickable rows, arrow-only rule pending
+crates/app/src/ui_dialog_create.rs L9  debt: hand cursor on clickable rows, arrow-only rule pending
+crates/app/src/ui_dialogs.rs     L9  debt: hand cursor on clickable rows, arrow-only rule pending

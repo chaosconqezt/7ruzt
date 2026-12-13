@@ -1,12 +1,25 @@
-use crate::prelude::*;
+use crate::biz::dialogs::Modal;
+use crate::biz::job::JobKind;
+use crate::biz::ops::{PickerTarget, ShellVerb, shell_open};
+use crate::theme;
+use crate::theme::{Colors, DIALOG_LABEL_W, format_clock, human};
+use crate::ui::{ModalParts, OVERWRITE_MODES, dialog_button, framed_input, overwrite_index};
+use crate::window::MainWindow;
+use crate::{
+    ActiveTheme, AnyElement, BenchReport, BenchValue, ClipboardItem, Context, Disableable,
+    Duration, FluentBuilder, Icon, IconName, InteractiveElement, IntoElement, KeyDownEvent,
+    ListItem, ParentElement, Path, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    group_digits, h_flex, human_size, px, tree, uniform_list, v_flex,
+};
+use gpui_kit_theme::TextToken;
 
 impl MainWindow {
-    pub(crate) fn notice_overlay(
+    pub(crate) fn notice_parts(
         &self,
         text: &str,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<ModalParts> {
         let mut c = Colors::new(cx);
         c.window_active = window.is_window_active();
         let copy = text.to_string();
@@ -18,38 +31,40 @@ impl MainWindow {
             .child(text.to_string());
         let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(
-                dialog_button(cx, "notice-copy", "Копировать").on_click(move |_, _, cx| {
+                dialog_button("notice-copy", "Копировать").on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                 }),
             )
             .child(
-                dialog_button(cx, "notice-close", "Закрыть").on_click(cx.listener(
+                dialog_button("notice-close", "Закрыть").on_click(cx.listener(
                     |this, _, window, cx| {
                         this.close_modal();
-                        window.focus(&this.focus, cx);
+                        window.focus(&this.shell.focus, cx);
                         cx.notify();
                     },
                 )),
             );
-        dialog_layer(
-            &c,
-            dialog_card(
-                640.,
-                "Результат операции",
-                self.dialog_close("notice-x", cx),
-                body,
-                footer,
-                &c,
-                &self.modal_scroll,
-            ),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: "Результат операции".into(),
+            width: 640.,
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 
-    pub(crate) fn extract_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Modal::Extract(dialog)) = &self.modal else {
-            return div().into_any_element();
+    pub(crate) fn extract_parts(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ModalParts> {
+        let Some(Modal::Extract(dialog)) = &self.state.modal else {
+            return None;
         };
+        let bindings = self
+            .shell
+            .extract_bindings
+            .as_ref()
+            .expect("open extract dialog has its bindings");
 
         let mut c = Colors::new(cx);
         c.window_active = window.is_window_active();
@@ -67,11 +82,11 @@ impl MainWindow {
                     .child(div().flex_1().min_w(px(0.)).child(framed_input(
                         cx,
                         window,
-                        &dialog.destination,
+                        &bindings.destination,
                         false,
                     )))
                     .child(
-                        gpui_kit_theme::controls::text_button("extract-pick", "…").on_click(
+                        gpui_kit_theme::button::compact_button("extract-pick", "…").on_click(
                             cx.listener(|this, _event, window, cx| {
                                 this.open_picker(PickerTarget::Extract, window, cx);
                                 cx.notify();
@@ -82,16 +97,17 @@ impl MainWindow {
             // Галочка с именем архива: добавляет подпапку к пути — как «rox\»
             // в 7-Zip. Поле выше остаётся базовой папкой.
             .child(
-                Checkbox::new("ex-subfolder")
-                    .control_size()
-                    .label(format!("{}\\", dialog.subfolder_name))
-                    .checked(subfolder)
-                    .on_change(cx.listener(|this, checked: &bool, _window, cx| {
-                        if let Some(Modal::Extract(dialog)) = &mut this.modal {
-                            dialog.subfolder = *checked;
-                        }
-                        cx.notify();
-                    })),
+                gpui_kit_theme::choice::checkbox(
+                    "ex-subfolder",
+                    format!("{}\\", dialog.subfolder_name),
+                    subfolder,
+                )
+                .on_change(cx.listener(|this, checked: &bool, _window, cx| {
+                    if let Some(Modal::Extract(dialog)) = &mut this.state.modal {
+                        dialog.subfolder = *checked;
+                    }
+                    cx.notify();
+                })),
             )
             .child(
                 h_flex()
@@ -103,30 +119,21 @@ impl MainWindow {
                             .min_w(px(0.))
                             .gap_1()
                             .child(div().text_body().child("Пути к файлам:"))
+                            .child(bindings.paths_select.clone())
                             .child(
-                                Select::new(&dialog.paths_select)
-                                    .control_size()
-                                    .text_body()
-                                    .w_full(),
-                            )
-                            .child(
-                                Checkbox::new("ex-elim-dup")
-                                    .control_size()
-                                    .label("Исключить дублирование корневой папки")
-                                    .checked(false)
-                                    .disabled(true)
-                                    .tooltip(
-                                        "Опция 7-Zip для распаковки содержимого без создания \
+                                gpui_kit_theme::choice::checkbox(
+                                    "ex-elim-dup",
+                                    "Исключить дублирование корневой папки",
+                                    false,
+                                )
+                                .disabled(true)
+                                .tooltip(
+                                    "Опция 7-Zip для распаковки содержимого без создания \
                                          дублирующей папки верхнего уровня",
-                                    ),
+                                ),
                             )
                             .child(div().mt_1().text_body().child("Режим перезаписи:"))
-                            .child(
-                                Select::new(&dialog.overwrite_select)
-                                    .control_size()
-                                    .text_body()
-                                    .w_full(),
-                            ),
+                            .child(bindings.overwrite_select.clone()),
                     )
                     .child(
                         v_flex()
@@ -134,35 +141,42 @@ impl MainWindow {
                             .min_w(px(0.))
                             .gap_1()
                             .child(div().text_body().child("Пароль"))
-                            .child(framed_input(cx, window, &dialog.password, false))
+                            .child(framed_input(cx, window, &bindings.password, false))
                             .child(
-                                Checkbox::new("ex-show-pass")
-                                    .control_size()
-                                    .label("Показать пароль")
-                                    .checked(show_password)
-                                    .on_change(cx.listener(|this, checked: &bool, window, cx| {
-                                        if let Some(Modal::Extract(dialog)) = &mut this.modal {
+                                gpui_kit_theme::choice::checkbox(
+                                    "ex-show-pass",
+                                    "Показать пароль",
+                                    show_password,
+                                )
+                                .on_change(cx.listener(
+                                    |this, checked: &bool, window, cx| {
+                                        if let Some(Modal::Extract(dialog)) = &mut this.state.modal
+                                        {
                                             dialog.show_password = *checked;
                                             let masked = !*checked;
-                                            dialog.password.update(cx, |state, cx| {
-                                                state.set_masked(masked, window, cx)
-                                            });
+                                            if let Some(bindings) = &this.shell.extract_bindings {
+                                                bindings.password.update(cx, |state, cx| {
+                                                    state.set_masked(masked, window, cx)
+                                                });
+                                            }
                                         }
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
                             // У CLI 7z нет отдельного переключателя прав: они
                             // восстанавливаются сами, если сохранены в архиве.
                             .child(
-                                Checkbox::new("ex-perms")
-                                    .control_size()
-                                    .label("Восстанавливать безопасность файлов")
-                                    .checked(false)
-                                    .disabled(true)
-                                    .tooltip(
-                                        "7z восстанавливает безопасность сам, если она сохранена \
+                                gpui_kit_theme::choice::checkbox(
+                                    "ex-perms",
+                                    "Восстанавливать безопасность файлов",
+                                    false,
+                                )
+                                .disabled(true)
+                                .tooltip(
+                                    "7z восстанавливает безопасность сам, если она сохранена \
                                          в архиве: отдельного переключателя в CLI нет",
-                                    ),
+                                ),
                             ),
                     ),
             )
@@ -174,47 +188,36 @@ impl MainWindow {
             }));
 
         let footer = gpui_kit_theme::dialog::footer(&c.palette)
-            .child(
-                dialog_button(cx, "ex-ok", "OK")
-                    .primary()
-                    .on_click(cx.listener(|this, _event, window, cx| {
-                        this.submit_extract(cx);
-                        if this.modal.is_none() {
-                            window.focus(&this.focus, cx);
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                dialog_button(cx, "ex-cancel", "Отмена").on_click(cx.listener(
-                    |this, _event, window, cx| {
-                        this.close_modal();
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    },
-                )),
-            )
+            .child(dialog_button("ex-ok", "OK").on_click(cx.listener(
+                |this, _event, window, cx| {
+                    this.submit_extract(cx);
+                    if this.state.modal.is_none() {
+                        window.focus(&this.shell.focus, cx);
+                    }
+                    cx.notify();
+                },
+            )))
+            .child(dialog_button("ex-cancel", "Отмена").on_click(cx.listener(
+                |this, _event, window, cx| {
+                    this.close_modal();
+                    window.focus(&this.shell.focus, cx);
+                    cx.notify();
+                },
+            )))
             .child(Self::soon_button(cx, "Помощь"));
 
-        dialog_layer(
-            &c,
-            dialog_card(
-                660.,
-                title,
-                self.dialog_close("extract-x", cx),
-                body,
-                footer,
-                &c,
-                &self.modal_scroll,
-            ),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: title.into(),
+            width: 660.,
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 
     /// Диалог проверки: нужен только для архива с зашифрованным содержимым.
-    pub(crate) fn test_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Modal::Test(dialog)) = &self.modal else {
-            return div().into_any_element();
+    pub(crate) fn test_parts(&self, window: &Window, cx: &mut Context<Self>) -> Option<ModalParts> {
+        let Some(Modal::Test(dialog)) = &self.state.modal else {
+            return None;
         };
 
         let mut c = Colors::new(cx);
@@ -237,7 +240,20 @@ impl MainWindow {
                             .child(dialog.archive.display().to_string()),
                     ),
             )
-            .child(self.dialog_row("Пароль:", framed_input(cx, window, &dialog.password, false)))
+            .child(
+                self.dialog_row(
+                    "Пароль:",
+                    framed_input(
+                        cx,
+                        window,
+                        self.shell
+                            .test_password_input
+                            .as_ref()
+                            .expect("open test dialog has its input binding"),
+                        false,
+                    ),
+                ),
+            )
             .child(
                 div()
                     .text_body()
@@ -264,48 +280,37 @@ impl MainWindow {
             );
 
         let footer = gpui_kit_theme::dialog::footer(&c.palette)
-            .child(
-                dialog_button(cx, "test-ok", "Проверить")
-                    .primary()
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.submit_test(cx);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                dialog_button(cx, "test-cancel", "Отмена").on_click(cx.listener(
-                    |this, _event, window, cx| {
-                        this.close_modal();
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    },
-                )),
-            );
+            .child(dialog_button("test-ok", "Проверить").on_click(cx.listener(
+                |this, _event, _window, cx| {
+                    this.submit_test(cx);
+                    cx.notify();
+                },
+            )))
+            .child(dialog_button("test-cancel", "Отмена").on_click(cx.listener(
+                |this, _event, window, cx| {
+                    this.close_modal();
+                    window.focus(&this.shell.focus, cx);
+                    cx.notify();
+                },
+            )));
 
-        dialog_layer(
-            &c,
-            dialog_card(
-                640.,
-                "Проверить архив",
-                self.dialog_close("test-x", cx),
-                body,
-                footer,
-                &c,
-                &self.modal_scroll,
-            ),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: "Проверить архив".into(),
+            width: 640.,
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 
     /// Итог проверки как в 7-Zip: маленькое окно со счётчиками и вердиктом.
     /// Открывается поверх закрывшегося окна прогресса; при отмене итогов нет.
-    pub(crate) fn test_result_overlay(
+    pub(crate) fn test_result_parts(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(Modal::TestResult(dialog)) = &self.modal else {
-            return div().into_any_element();
+    ) -> Option<ModalParts> {
+        let Some(Modal::TestResult(dialog)) = &self.state.modal else {
+            return None;
         };
 
         let mut c = Colors::new(cx);
@@ -352,34 +357,27 @@ impl MainWindow {
         let body = v_flex().gap_3().child(rows).child(verdict);
 
         let footer = gpui_kit_theme::dialog::footer(&c.palette).child(
-            dialog_button(cx, "test-result-ok", "OK")
-                .primary()
-                .on_click(cx.listener(|this, _event, window, cx| {
+            dialog_button("test-result-ok", "OK").on_click(cx.listener(
+                |this, _event, window, cx| {
                     this.close_modal();
-                    window.focus(&this.focus, cx);
+                    window.focus(&this.shell.focus, cx);
                     cx.notify();
-                })),
+                },
+            )),
         );
 
-        dialog_layer(
-            &c,
-            dialog_card(
-                380.,
-                "Тестирование",
-                self.dialog_close("test-result-x", cx),
-                body,
-                footer,
-                &c,
-                &self.modal_scroll,
-            ),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: "Тестирование".into(),
+            width: 380.,
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 
     /// Пароль для открытия файла из шифрованного архива (Enter/F3).
-    pub(crate) fn open_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Modal::Open(dialog)) = &self.modal else {
-            return div().into_any_element();
+    pub(crate) fn open_parts(&self, window: &Window, cx: &mut Context<Self>) -> Option<ModalParts> {
+        let Some(Modal::Open(dialog)) = &self.state.modal else {
+            return None;
         };
 
         let mut c = Colors::new(cx);
@@ -395,7 +393,20 @@ impl MainWindow {
                     .overflow_hidden()
                     .child(dialog.archive.display().to_string()),
             )
-            .child(self.dialog_row("Пароль:", framed_input(cx, window, &dialog.password, false)))
+            .child(
+                self.dialog_row(
+                    "Пароль:",
+                    framed_input(
+                        cx,
+                        window,
+                        self.shell
+                            .open_password_input
+                            .as_ref()
+                            .expect("open open dialog has its input binding"),
+                        false,
+                    ),
+                ),
+            )
             .child(
                 div()
                     .text_body()
@@ -405,44 +416,33 @@ impl MainWindow {
             );
 
         let footer = gpui_kit_theme::dialog::footer(&c.palette)
-            .child(
-                dialog_button(cx, "open-ok", "Открыть")
-                    .primary()
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.submit_open_password(cx);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                dialog_button(cx, "open-cancel", "Отмена").on_click(cx.listener(
-                    |this, _event, window, cx| {
-                        this.close_modal();
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    },
-                )),
-            );
+            .child(dialog_button("open-ok", "Открыть").on_click(cx.listener(
+                |this, _event, _window, cx| {
+                    this.submit_open_password(cx);
+                    cx.notify();
+                },
+            )))
+            .child(dialog_button("open-cancel", "Отмена").on_click(cx.listener(
+                |this, _event, window, cx| {
+                    this.close_modal();
+                    window.focus(&this.shell.focus, cx);
+                    cx.notify();
+                },
+            )));
 
-        dialog_layer(
-            &c,
-            dialog_card(
-                480.,
-                "Открыть из архива",
-                self.dialog_close("open-x", cx),
-                body,
-                footer,
-                &c,
-                &self.modal_scroll,
-            ),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: "Открыть из архива".into(),
+            width: 480.,
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 
     /// «Контрольная сумма» как в 7-Zip: список файлов сверху, размер и суммы
     /// выбранного файла снизу. «Копировать» кладёт в буфер весь отчёт.
-    pub(crate) fn hash_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Modal::Hash(dialog)) = &self.modal else {
-            return div().into_any_element();
+    pub(crate) fn hash_parts(&self, window: &Window, cx: &mut Context<Self>) -> Option<ModalParts> {
+        let Some(Modal::Hash(dialog)) = &self.state.modal else {
+            return None;
         };
 
         let mut c = Colors::new(cx);
@@ -454,7 +454,7 @@ impl MainWindow {
         // каждый кадр нельзя — как и в основном списке, только видимый диапазон.
         let files = report.files.clone();
         let selected = dialog.selected;
-        let scroll = dialog.scroll.clone();
+        let scroll = self.shell.hash_scroll.clone();
         let count = files.len() + usize::from(has_totals);
         let weak = cx.entity().downgrade();
         let list = uniform_list("hash-files", count, move |range, _window, _cx| {
@@ -540,14 +540,14 @@ impl MainWindow {
             .border_t_1()
             .border_color(c.border)
             .child(
-                dialog_button(cx, "hash-copy", "Копировать").on_click(cx.listener(
+                dialog_button("hash-copy", "Копировать").on_click(cx.listener(
                     |this, _event, _window, cx| {
-                        if let Some(Modal::Hash(dialog)) = &this.modal {
+                        if let Some(Modal::Hash(dialog)) = &this.state.modal {
                             cx.write_to_clipboard(ClipboardItem::new_string(
                                 dialog.report.to_text(),
                             ));
                         }
-                        this.notice = Some("Суммы скопированы в буфер обмена".to_string());
+                        this.state.notice = Some("Суммы скопированы в буфер обмена".to_string());
                         cx.notify();
                     },
                 )),
@@ -555,37 +555,26 @@ impl MainWindow {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        dialog_button(cx, "hash-ok", "OK")
-                            .primary()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.close_modal();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        dialog_button(cx, "hash-cancel", "Отмена").on_click(cx.listener(
-                            |this, _event, _window, cx| {
-                                this.close_modal();
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                    .child(dialog_button("hash-ok", "OK").on_click(cx.listener(
+                        |this, _event, _window, cx| {
+                            this.close_modal();
+                            cx.notify();
+                        },
+                    )))
+                    .child(dialog_button("hash-cancel", "Отмена").on_click(cx.listener(
+                        |this, _event, _window, cx| {
+                            this.close_modal();
+                            cx.notify();
+                        },
+                    ))),
             );
 
-        dialog_layer(
-            &c,
-            dialog_card(
-                720.,
-                "Контрольная сумма",
-                self.dialog_close("hash-x", cx),
-                body,
-                footer,
-                &c,
-                &self.modal_scroll,
-            ),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: "Контрольная сумма".into(),
+            width: 720.,
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 
     /// Строка списка файлов в отчёте сумм: клик показывает суммы этого файла.
@@ -613,7 +602,7 @@ impl MainWindow {
             .when(!selected, |row| row.hover(move |style| style.bg(hover)))
             .on_click(move |_event, _window, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    if let Some(Modal::Hash(dialog)) = &mut this.modal {
+                    if let Some(Modal::Hash(dialog)) = &mut this.state.modal {
                         dialog.selected = index;
                     }
                     cx.notify();
@@ -623,19 +612,33 @@ impl MainWindow {
     }
 
     /// Однострочный диалог: имя папки/файла или новое имя.
-    pub(crate) fn prompt_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Modal::Prompt(dialog)) = &self.modal else {
-            return div().into_any_element();
+    pub(crate) fn prompt_parts(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ModalParts> {
+        let Some(Modal::Prompt(dialog)) = &self.state.modal else {
+            return None;
         };
         let mut c = Colors::new(cx);
         c.window_active = window.is_window_active();
 
         let body = v_flex()
             .gap_2()
-            .child(self.dialog_row(
-                dialog.action.label(),
-                framed_input(cx, window, &dialog.input, false),
-            ))
+            .child(
+                self.dialog_row(
+                    dialog.action.label(),
+                    framed_input(
+                        cx,
+                        window,
+                        self.shell
+                            .prompt_input
+                            .as_ref()
+                            .expect("open prompt dialog has its input binding"),
+                        false,
+                    ),
+                ),
+            )
             .children(dialog.error.clone().map(|text| {
                 div()
                     .text_body()
@@ -646,60 +649,55 @@ impl MainWindow {
 
         let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(
-                dialog_button(cx, "prompt-ok", dialog.action.button())
-                    .primary()
-                    .on_click(cx.listener(|this, _event, _window, cx| {
+                dialog_button("prompt-ok", dialog.action.button()).on_click(cx.listener(
+                    |this, _event, _window, cx| {
                         this.submit_prompt(cx);
                         cx.notify();
-                    })),
+                    },
+                )),
             )
             .child(
-                dialog_button(cx, "prompt-cancel", "Отмена").on_click(cx.listener(
+                dialog_button("prompt-cancel", "Отмена").on_click(cx.listener(
                     |this, _event, window, cx| {
                         this.close_modal();
-                        window.focus(&this.focus, cx);
+                        window.focus(&this.shell.focus, cx);
                         cx.notify();
                     },
                 )),
             );
 
-        dialog_layer(
-            &c,
-            dialog_card(
-                440.,
-                dialog.action.title(),
-                self.dialog_close("prompt-x", cx),
-                body,
-                footer,
-                &c,
-                &self.modal_scroll,
-            ),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: dialog.action.title().into(),
+            width: 440.,
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 
     /// Диалог «Копировать в…» / «Переместить в…».
-    pub(crate) fn transfer_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Modal::Transfer(dialog)) = &self.modal else {
-            return div().into_any_element();
+    pub(crate) fn transfer_parts(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ModalParts> {
+        let Some(Modal::Transfer(dialog)) = &self.state.modal else {
+            return None;
         };
         let mut c = Colors::new(cx);
         c.window_active = window.is_window_active();
         let overwrite = dialog.overwrite;
 
-        let modes = RadioGroup::horizontal("transfer-mode")
-            .selected_index(Some(overwrite_index(overwrite)))
-            .on_change(cx.listener(|this, index: &usize, _window, cx| {
-                if let Some(Modal::Transfer(dialog)) = &mut this.modal {
-                    dialog.overwrite = OVERWRITE_MODES[(*index).min(OVERWRITE_MODES.len() - 1)].0;
-                }
-                cx.notify();
-            }))
-            .children(OVERWRITE_MODES.into_iter().map(|(mode, caption)| {
-                Radio::new(("transfer-mode", overwrite_index(mode)))
-                    .label(SharedString::from(caption))
-                    .control_size()
-            }));
+        let modes = gpui_kit_theme::choice::radio_group_horizontal(
+            "transfer-mode",
+            OVERWRITE_MODES.into_iter().map(|(_, caption)| caption),
+            Some(overwrite_index(overwrite)),
+        )
+        .on_change(cx.listener(|this, index: &usize, _window, cx| {
+            if let Some(Modal::Transfer(dialog)) = &mut this.state.modal {
+                dialog.overwrite = OVERWRITE_MODES[(*index).min(OVERWRITE_MODES.len() - 1)].0;
+            }
+            cx.notify();
+        }));
 
         let first = dialog
             .sources
@@ -731,14 +729,19 @@ impl MainWindow {
                             .items_center()
                             .gap_2()
                             .child(div().w(px(DIALOG_LABEL_W)).text_body().child("Куда:"))
-                            .child(div().flex_1().min_w(px(0.)).child(framed_input(
-                                cx,
-                                window,
-                                &dialog.destination,
-                                false,
-                            )))
                             .child(
-                                gpui_kit_theme::controls::text_button("transfer-pick", "…")
+                                div().flex_1().min_w(px(0.)).child(framed_input(
+                                    cx,
+                                    window,
+                                    self.shell
+                                        .transfer_input
+                                        .as_ref()
+                                        .expect("open transfer dialog has its input binding"),
+                                    false,
+                                )),
+                            )
+                            .child(
+                                gpui_kit_theme::button::compact_button("transfer-pick", "…")
                                     .on_click(cx.listener(|this, _event, window, cx| {
                                         this.open_picker(PickerTarget::Transfer, window, cx);
                                         cx.notify();
@@ -768,84 +771,79 @@ impl MainWindow {
 
         let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(
-                dialog_button(cx, "transfer-ok", dialog.kind.button())
-                    .primary()
-                    .on_click(cx.listener(|this, _event, window, cx| {
+                dialog_button("transfer-ok", dialog.kind.button()).on_click(cx.listener(
+                    |this, _event, window, cx| {
                         this.submit_transfer(cx);
-                        if this.modal.is_none() {
-                            window.focus(&this.focus, cx);
+                        if this.state.modal.is_none() {
+                            window.focus(&this.shell.focus, cx);
                         }
                         cx.notify();
-                    })),
+                    },
+                )),
             )
             .child(
-                dialog_button(cx, "transfer-cancel", "Отмена").on_click(cx.listener(
+                dialog_button("transfer-cancel", "Отмена").on_click(cx.listener(
                     |this, _event, window, cx| {
                         this.close_modal();
-                        window.focus(&this.focus, cx);
+                        window.focus(&this.shell.focus, cx);
                         cx.notify();
                     },
                 )),
             );
 
-        dialog_layer(
-            &c,
-            dialog_card(
-                640.,
-                dialog.kind.title(),
-                self.dialog_close("transfer-x", cx),
-                body,
-                footer,
-                &c,
-                &self.modal_scroll,
-            ),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: dialog.kind.title().into(),
+            width: 640.,
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 }
 // ── ui_dialog_picker ──
 impl MainWindow {
     /// Дерево выбора папки — как «Обзор папок» в 7-Zip.
-    pub(crate) fn folder_picker_overlay(
+    pub(crate) fn folder_picker_parts(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(picker) = &self.folder_picker else {
-            return div().into_any_element();
+    ) -> Option<ModalParts> {
+        let Some(_picker) = &self.state.folder_picker else {
+            return None;
         };
+        let tree_entity = self
+            .shell
+            .picker_tree
+            .as_ref()
+            .expect("picker has its tree binding");
         let mut c = Colors::new(cx);
         c.window_active = window.is_window_active();
 
         // Строку рисуем сами (отступ, стрелка, подпись), всё остальное —
         // выделение, раскрытие, прокрутка, клик — делает `Tree` из кита.
-        let tree_view = tree(
-            &picker.tree,
-            move |_index, entry, _selected, _window, cx| {
-                let c = Colors::new(cx);
-                let arrow = if entry.is_folder() {
-                    if entry.is_expanded() { "▾" } else { "▸" }
-                } else {
-                    " "
-                };
-                ListItem::new(entry.item().id.clone()).child(
-                    h_flex()
-                        .items_center()
-                        .gap_1()
-                        // Та же ступень, что и в дереве главного окна.
-                        .pl(px(theme::rem()
-                            * (gpui_kit_theme::GAP_S_REMS
-                                + entry.depth() as f32 * gpui_kit_theme::GAP_M_REMS)))
-                        .child(div().w_4().flex_none().text_color(c.muted).child(arrow))
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .child(entry.item().label.clone()),
-                        ),
-                )
-            },
-        )
+        let tree_view = tree(tree_entity, move |_index, entry, _selected, _window, cx| {
+            let c = Colors::new(cx);
+            let arrow = if entry.is_folder() {
+                if entry.is_expanded() { "▾" } else { "▸" }
+            } else {
+                " "
+            };
+            ListItem::new(entry.item().id.clone()).child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    // Та же ступень, что и в дереве главного окна.
+                    .pl(px(theme::rem()
+                        * (gpui_kit_theme::GAP_S_REMS
+                            + entry.depth() as f32 * gpui_kit_theme::GAP_M_REMS)))
+                    .child(div().w_4().flex_none().text_color(c.muted).child(arrow))
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(entry.item().label.clone()),
+                    ),
+            )
+        })
         .h(px(320.))
         .w_full();
 
@@ -867,8 +865,7 @@ impl MainWindow {
                     .child(tree_view),
             );
 
-        let selected_text = picker
-            .tree
+        let selected_text = tree_entity
             .read(cx)
             .selected_item()
             .map(|item| item.id.to_string())
@@ -885,40 +882,38 @@ impl MainWindow {
                     .overflow_hidden()
                     .child(selected_text),
             )
+            .child(dialog_button("picker-ok", "ОК").on_click(cx.listener(
+                |this, _event, window, cx| {
+                    this.picker_ok(window, cx);
+                    cx.notify();
+                },
+            )))
             .child(
-                dialog_button(cx, "picker-ok", "ОК")
-                    .primary()
-                    .on_click(cx.listener(|this, _event, window, cx| {
-                        this.picker_ok(window, cx);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                dialog_button(cx, "picker-cancel", "Отмена").on_click(cx.listener(
+                dialog_button("picker-cancel", "Отмена").on_click(cx.listener(
                     |this, _event, _window, cx| {
-                        this.folder_picker = None;
+                        this.state.folder_picker = None;
                         cx.notify();
                     },
                 )),
             );
 
-        dialog_layer(
-            &c,
-            dialog_card(
-                560.,
-                "Выбор папки",
-                // Свой крестик: закрывать дерево, не закрывая диалог под ним.
-                close_button(cx, "picker-x").on_click(cx.listener(|this, _event, _window, cx| {
-                    this.folder_picker = None;
+        Some(ModalParts {
+            title: "Выбор папки".into(),
+            width: 560.,
+            body: gpui_kit_theme::dialog::body("app-picker-body", &self.shell.picker_scroll, body)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "escape" => this.state.folder_picker = None,
+                        "enter" => this.picker_ok(window, cx),
+                        "up" => this.picker_step(true, cx),
+                        "down" => this.picker_step(false, cx),
+                        _ => return,
+                    }
                     cx.notify();
-                })),
-                body,
-                footer,
-                &c,
-                &self.picker_scroll,
-            ),
-        )
-        .into_any_element()
+                }))
+                .into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 }
 // ── ui_dialog_progress ──
@@ -931,14 +926,19 @@ impl MainWindow {
     /// 7z (`-bsp1`, `-bb1`), объём — из своего обхода, остальное считается из
     /// них. Точных цифр GUI 7-Zip (он берёт их через COM) у нас нет, поэтому
     /// «Осталось» и скорость помечены как оценки, а «Пауза» — «Y».
-    pub(crate) fn progress_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn progress_parts(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ModalParts> {
         let Some(job) = self
+            .state
             .job
             .as_ref()
             .filter(|job| !job.hidden)
-            .or(self.done_job.as_ref())
+            .or(self.state.done_job.as_ref())
         else {
-            return div().into_any_element();
+            return None;
         };
         let mut c = Colors::new(cx);
         c.window_active = window.is_window_active();
@@ -994,10 +994,14 @@ impl MainWindow {
 
         if job.kind == JobKind::Create {
             right = right
-                .child(stat("Сжатый:", size(job.archive_size()), &c))
+                .child(stat(
+                    "Сжатый:",
+                    size(job.archive_size(&self.shell.job_archive_cache)),
+                    &c,
+                ))
                 .child(stat(
                     "Степень сжатия:",
-                    job.ratio()
+                    job.ratio(&self.shell.job_archive_cache)
                         .map(|ratio| format!("{ratio}%"))
                         .unwrap_or_else(|| "—".to_string()),
                     &c,
@@ -1030,35 +1034,33 @@ impl MainWindow {
                     )
                     .child(right),
             )
-            .child(gpui_kit_theme::controls::progress_bar(
+            .child(gpui_kit_theme::progress::progress_bar(
                 &gpui_kit_theme::active_palette(cx),
                 percent as f32 / 100.0,
             ));
 
         let footer = if finished {
             gpui_kit_theme::dialog::footer(&c.palette).child(
-                dialog_button(cx, "progress-close", "Закрыть")
-                    .primary()
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.done_job = None;
+                dialog_button("progress-close", "Закрыть").on_click(cx.listener(
+                    |this, _event, _window, cx| {
+                        this.state.done_job = None;
                         cx.notify();
-                    })),
+                    },
+                )),
             )
         } else {
             gpui_kit_theme::dialog::footer(&c.palette)
-                .child(
-                    dialog_button(cx, "progress-bg", "Фоном").on_click(cx.listener(
-                        |this, _event, window, cx| {
-                            this.job_to_background();
-                            window.focus(&this.focus, cx);
-                            cx.notify();
-                        },
-                    )),
-                )
+                .child(dialog_button("progress-bg", "Фоном").on_click(cx.listener(
+                    |this, _event, window, cx| {
+                        this.job_to_background();
+                        window.focus(&this.shell.focus, cx);
+                        cx.notify();
+                    },
+                )))
                 .child(Self::impossible_button(cx, "Y Пауза"))
                 .child(div().flex_1())
                 .child(
-                    dialog_button(cx, "progress-cancel", "Отмена").on_click(cx.listener(
+                    dialog_button("progress-cancel", "Отмена").on_click(cx.listener(
                         |this, _event, _window, cx| {
                             this.cancel_job();
                             cx.notify();
@@ -1069,11 +1071,17 @@ impl MainWindow {
 
         let title = format!("{percent}% {} {}", job.kind.title(), job.target.display());
 
-        dialog_layer(
-            &c,
-            dialog_card(720., title, div(), body, footer, &c, &self.progress_scroll),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: title.into(),
+            width: 720.,
+            body: gpui_kit_theme::dialog::body(
+                "app-progress-body",
+                &self.shell.progress_scroll,
+                body,
+            )
+            .into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 }
 // ── ui_dialog_bench ──
@@ -1096,9 +1104,13 @@ impl MainWindow {
     /// 7z буферизует stdout в пайпе и отдаёт всё разом в конце, поэтому до
     /// `Done` показываем скелетоны: места под цифры уже размечены, и окно не
     /// прыгает, когда данные приходят.
-    pub(crate) fn bench_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Modal::Bench(dialog)) = &self.modal else {
-            return div().into_any_element();
+    pub(crate) fn bench_parts(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ModalParts> {
+        let Some(Modal::Bench(dialog)) = &self.state.modal else {
+            return None;
         };
 
         let mut c = Colors::new(cx);
@@ -1108,7 +1120,7 @@ impl MainWindow {
         let error = dialog.error.clone();
         let report = dialog.report.clone();
         let raw = dialog.lines.clone();
-        let scroll = dialog.scroll.clone();
+        let scroll = self.shell.bench_scroll.clone();
         let elapsed = dialog.elapsed.unwrap_or_else(|| dialog.started.elapsed());
 
         // Скелетоны только пока прогон идёт и разбирать ещё нечего.
@@ -1130,7 +1142,7 @@ impl MainWindow {
         };
 
         let stop = if running {
-            dialog_button(cx, "bench-stop", "Стоп")
+            dialog_button("bench-stop", "Стоп")
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.stop_bench(cx);
                 }))
@@ -1143,7 +1155,7 @@ impl MainWindow {
             .flex_none()
             .gap_2()
             .child(
-                dialog_button(cx, "bench-restart", "Перезапуск").on_click(cx.listener(
+                dialog_button("bench-restart", "Перезапуск").on_click(cx.listener(
                     |this, _event, _window, cx| {
                         this.open_bench(cx);
                         cx.notify();
@@ -1292,7 +1304,7 @@ impl MainWindow {
         let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(Self::soon_button(cx, "Помощь"))
             .child(
-                dialog_button(cx, "bench-cancel", "Отмена").on_click(cx.listener(
+                dialog_button("bench-cancel", "Отмена").on_click(cx.listener(
                     |this, _event, _window, cx| {
                         this.close_modal();
                         cx.notify();
@@ -1300,19 +1312,12 @@ impl MainWindow {
                 )),
             );
 
-        dialog_layer(
-            &c,
-            dialog_card(
-                BENCH_WIDTH,
-                "Тестирование производительности",
-                self.dialog_close("bench-x", cx),
-                body,
-                footer,
-                &c,
-                &self.modal_scroll,
-            ),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: "Тестирование производительности".into(),
+            width: BENCH_WIDTH,
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 }
 
@@ -1649,9 +1654,13 @@ fn bench_gips(mips: f64) -> String {
 // ── ui_about ──
 impl MainWindow {
     /// «О программе» — как в макете: логотип 7-Zip и версии.
-    pub(crate) fn about_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if !matches!(self.modal, Some(Modal::About)) {
-            return div().into_any_element();
+    pub(crate) fn about_parts(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ModalParts> {
+        if !matches!(self.state.modal, Some(Modal::About)) {
+            return None;
         }
 
         let mut c = Colors::new(cx);
@@ -1686,34 +1695,25 @@ impl MainWindow {
 
         let footer = gpui_kit_theme::dialog::footer(&c.palette)
             .child(
-                dialog_button(cx, "about-site", "www.7-zip.org").on_click(cx.listener(
+                dialog_button("about-site", "www.7-zip.org").on_click(cx.listener(
                     |_, _, _window, _cx| {
                         let _ = shell_open(Path::new("https://www.7-zip.org"), ShellVerb::Open);
                     },
                 )),
             )
-            .child(
-                dialog_button(cx, "about-ok", "OK")
-                    .primary()
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.close_modal();
-                        cx.notify();
-                    })),
-            );
+            .child(dialog_button("about-ok", "OK").on_click(cx.listener(
+                |this, _event, _window, cx| {
+                    this.close_modal();
+                    cx.notify();
+                },
+            )));
 
-        dialog_layer(
-            &c,
-            dialog_card(
-                420.,
-                "О программе 7-Zip",
-                self.dialog_close("about-x", cx),
-                body,
-                footer,
-                &c,
-                &self.modal_scroll,
-            ),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: "О программе 7-Zip".into(),
+            width: 420.,
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 }
 

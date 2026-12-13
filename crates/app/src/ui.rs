@@ -1,15 +1,33 @@
-use crate::prelude::*;
+use crate::biz::dialogs::{Modal, PromptAction};
+use crate::biz::job::ToolAction;
+use crate::biz::ops::{ShellVerb, TransferKind, clean_address_text, completion_ghost};
+use crate::biz::panel::ViewMode;
+use crate::input::panel_rubber_rect;
+use crate::theme;
+use crate::theme::{Colors, DIALOG_LABEL_W, EntryIcon, human, plural_objects};
+use crate::window;
+use crate::window::{MainWindow, SwitchPanel};
+use crate::{
+    ActiveTheme, Anchor, AnyElement, App, Arc, Button, ButtonVariants, Context, Disableable, Div,
+    ElementId, Entity, FluentBuilder, Focusable, FontScale, FontWeight, HashAlgorithm, Hsla, Icon,
+    IconName, InputState, Instant, InteractiveElement, IntoElement, KeyDownEvent, ListItem,
+    Overwrite, ParentElement, PathBuf, Render, SharedString, Sizable, SortKey, Styled,
+    ThemePreference, TreeState, WeakEntity, Window, WindowExt, div, h_flex, img, is_archive_name,
+    px, tree, v_flex,
+};
 use gpui_kit::StatefulInteractiveElement as _;
-use gpui_kit::base::Selectable as _;
-use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit_theme::TextToken;
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(cx);
         // Ширину окна запоминаем на кадр: от неё зависит набор колонок в панели.
-        self.window_width = f32::from(window.bounds().size.width);
+        self.shell.window_width = f32::from(window.bounds().size.width);
         // Время сборки дерева: именно оно показывает, дорого ли нам даётся кадр.
-        let (render_started, spin) = self.meter.begin();
+        let (render_started, spin) = self.state.meter.begin();
+        // Стек фреймворк-диалогов синхронизируем до чтения has_active_dialog:
+        // открывшийся на этом кадре диалог сразу прячет списки под собой.
+        self.sync_dialogs(window, cx);
         let kit_dialog = window.has_active_dialog(cx);
         let modal_open = self.modal_open() || kit_dialog;
         if modal_open {
@@ -30,7 +48,7 @@ impl Render for MainWindow {
             .text_body()
             // Клавиатуру слушаем на корне: под модалкой список не рисуется,
             // и вместе с ним пропал бы весь ввод в диалог.
-            .track_focus(&self.focus)
+            .track_focus(&self.shell.focus)
             // Tab в gpui-base занят переходом по фокусу (`focus_next`), поэтому
             // обычный `on_key_down` её не видит. Свой контекст и биндинг в
             // `main` перекрывают встроенный, а в диалогах мы сами зовём
@@ -52,22 +70,22 @@ impl Render for MainWindow {
                 }
                 // Tab в открытом дереве папок не должен уводить фокус в список
                 // или переключать панель: сначала закрываем дерево.
-                if this.address_dropdown.is_some() {
-                    this.address_dropdown = None;
-                    window.focus(&this.focus, cx);
+                if this.state.address_dropdown.is_some() {
+                    this.state.address_dropdown = None;
+                    window.focus(&this.shell.focus, cx);
                     cx.notify();
                     return;
                 }
-                if this.address_edit.is_some() {
-                    this.address_edit = None;
-                    window.focus(&this.focus, cx);
+                if this.state.address_edit.is_some() {
+                    this.state.address_edit = None;
+                    window.focus(&this.shell.focus, cx);
                     cx.notify();
                     return;
                 }
-                if this.rename.is_some() {
+                if this.state.rename.is_some() {
                     return;
                 }
-                if this.job.as_ref().is_some_and(|job| !job.hidden) || !this.two_panel {
+                if this.state.job.as_ref().is_some_and(|job| !job.hidden) || !this.state.two_panel {
                     if window.modifiers().shift {
                         window.focus_prev(cx);
                     } else {
@@ -75,8 +93,8 @@ impl Render for MainWindow {
                     }
                     return;
                 }
-                if this.two_panel {
-                    this.active_panel = 1 - this.active_panel;
+                if this.state.two_panel {
+                    this.state.active_panel = 1 - this.state.active_panel;
                     this.sync_title(window);
                     cx.notify();
                 }
@@ -84,11 +102,12 @@ impl Render for MainWindow {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let now = Instant::now();
                 let gap = this
+                    .state
                     .last_key_log
                     .map(|previous| now.duration_since(previous).as_millis())
                     .unwrap_or(0);
-                this.last_key_log = Some(now);
-                this.meter.key_at = Some(now);
+                this.state.last_key_log = Some(now);
+                this.state.meter.key_at = Some(now);
                 this.ui_log(&format!(
                     "key=\"{}\" char={:?} gap={gap}ms",
                     event.keystroke.key, event.keystroke.key_char
@@ -110,13 +129,14 @@ impl Render for MainWindow {
         let palette = gpui_kit_theme::active_palette(cx);
         let title = "7ruzt";
         let menu = self.menu_row(window, cx).into_any_element();
-        root = root.child(gpui_kit_theme::title_bar::title_bar_with_action(
+        let theme_button = self.theme_menu(window, cx).into_any_element();
+        root = root.child(gpui_kit_theme::title_bar::title_bar(
             &palette,
             window,
-            gpui_kit::component::IconName::Folder,
+            Icon::new(IconName::Folder),
             title,
             Some(menu),
-            Some(self.title_theme_menu(cx)),
+            Some(theme_button),
         ));
 
         root = root.child(self.toolbar(window, cx)).child(if kit_dialog {
@@ -132,7 +152,9 @@ impl Render for MainWindow {
         // быть две — у каждой своя рамка.
         let mut rubbers = Vec::new();
         for index in 0..self.panel_count() {
-            if let Some((x, y, w, h)) = self.panel(index).rubber_rect() {
+            if let Some((x, y, w, h)) =
+                panel_rubber_rect(&self.shell.rubbers[index], &self.shell.list_scrolls[index])
+            {
                 rubbers.push(
                     div()
                         .absolute()
@@ -153,38 +175,16 @@ impl Render for MainWindow {
         }
         root = root.children(rubbers);
 
-        // Прогресс операции — под модалками: окно итогов проверки ложится
-        // поверх оставленного окна прогресса, как в 7-Zip. Статус-бар выше
-        // всех: счётчик кадра и итог операции остаются видны.
-        if self.job.as_ref().is_some_and(|job| !job.hidden) || self.done_job.is_some() {
-            root = root.child(self.progress_overlay(window, cx));
-        }
-        if let Some(modal) = &self.modal {
-            root = root.child(match modal {
-                Modal::Create(_) => self.dialog_overlay(window, cx),
-                Modal::Extract(_) => self.extract_overlay(window, cx),
-                Modal::Test(_) => self.test_overlay(window, cx),
-                Modal::TestResult(_) => self.test_result_overlay(window, cx),
-                Modal::Open(_) => self.open_overlay(window, cx),
-                Modal::Hash(_) => self.hash_overlay(window, cx),
-                Modal::Prompt(_) => self.prompt_overlay(window, cx),
-                Modal::Transfer(_) => self.transfer_overlay(window, cx),
-                Modal::Bench(_) => self.bench_overlay(window, cx),
-                Modal::About => self.about_overlay(window, cx),
-                Modal::Notice(text) => self.notice_overlay(text, window, cx),
-            });
-        }
-        // Дерево папок — поверх диалога извлечения/переноса, но под статус-баром.
-        if self.folder_picker.is_some() {
-            root = root.child(self.folder_picker_overlay(window, cx));
-        }
+        // Прогресс, модалка и дерево папок живут в стеке фреймворк-диалогов
+        // (sync в начале рендера): прогресс снизу, модалка посередине,
+        // дерево сверху — как раньше порядком слоёв в корне.
         root = root.child(self.status_bar(cx));
         if modal_open {
             let spent = render_started.elapsed().as_millis();
             self.ui_log(&format!("render end ({spent}ms)"));
         }
 
-        self.meter.finish(render_started);
+        self.state.meter.finish(render_started);
 
         root
     }
@@ -279,21 +279,16 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let palette = gpui_kit_theme::active_palette(cx);
-        let running = self.job.as_ref().map(|job| job.kind.tool_action());
-        // Высота тулбара — семейный ритм полосы действий. Внутри живут
-        // компактные кнопки 7-Zip, поэтому вертикальные отступы нулевые:
-        // высоту задаёт сама полоса, а не padding компонента.
-        let mut bar = div()
-            .flex()
-            .items_center()
-            .w_full()
-            .flex_none()
-            .h(gpui_kit_theme::BAND_HEIGHT)
-            .px_2()
-            .gap_1()
-            .bg(palette.chrome)
-            .border_b_1()
-            .border_color(palette.border);
+        let running = self.state.job.as_ref().map(|job| job.kind.tool_action());
+        // Семейная полоса тулбара из кита (флекс-шкала «больших иконок»
+        // учитывается примитивом); внутри — компактные кнопки 7-Zip,
+        // поэтому вертикальные отступы кнопок нулевые: высоту задаёт полоса.
+        let mut bar =
+            gpui_kit_theme::button::toolbar_band(&palette, self.state.large_icons).flex_none();
+        let scale = gpui_kit_theme::toolbar_scale(self.state.large_icons);
+        // Плоские кнопки тулбара: та же нейтральная лестница, что у иконок
+        // кита — прозрачный покой, `control_hover`, вдавленное нажатие.
+        let flat_variant = gpui_kit_theme::button::flat_variant(cx);
         for (index, button) in TOOLBAR.into_iter().enumerate() {
             let action = button.action;
             let cancel_slot = Some(action) == running;
@@ -321,7 +316,7 @@ impl MainWindow {
             };
             // Специальные буквенные пиктограммы 7ruzt: геометрия и цвета
             // всё равно берутся из семейной темы.
-            let item = gpui_kit_theme::controls::custom_button(
+            let item = gpui_kit_theme::button::custom_button(
                 ("tool", index),
                 v_flex()
                     .items_center()
@@ -330,17 +325,17 @@ impl MainWindow {
                         div()
                             .flex_none()
                             .flex()
-                            .min_w(px(theme::font_size() * 1.5))
+                            .min_w(px(theme::font_size() * 1.5 * scale))
                             .items_center()
                             .justify_center()
-                            .text_size(px(theme::font_size() * 1.35))
+                            .text_size(px(theme::font_size() * 1.35 * scale))
                             .font_weight(FontWeight::LIGHT)
                             .text_color(color)
                             .child(letter),
                     )
                     .child(div().text_body().whitespace_nowrap().child(label)),
             )
-            .ghost()
+            .custom(flat_variant)
             .h_auto()
             .px_1()
             .py_0()
@@ -348,8 +343,8 @@ impl MainWindow {
             .accessibility_label(label)
             .tooltip(tooltip)
             .on_click(cx.listener(move |this, _event, window, cx| {
-                this.address_edit = None;
-                window.focus(&this.focus, cx);
+                this.state.address_edit = None;
+                window.focus(&this.shell.focus, cx);
                 if cancel_slot {
                     this.cancel_job();
                 } else {
@@ -373,6 +368,7 @@ impl MainWindow {
         // Ошибка правки имени — своей строкой над списком, а не в общем
         // статус-баре: тот затирается следующим уведомлением.
         let rename_error = self
+            .state
             .rename
             .as_ref()
             .filter(|edit| edit.panel == panel_index)
@@ -407,7 +403,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.two_panel {
+        if !self.state.two_panel {
             return self.panel_view(0, window, cx);
         }
         let c = Colors::new(cx);
@@ -428,14 +424,15 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let c = Colors::new(cx);
-        let active = !self.two_panel || self.active_panel == panel_index;
-        let blocked = self.modal_open() || self.job.as_ref().is_some_and(|job| !job.hidden);
+        let active = !self.state.two_panel || self.state.active_panel == panel_index;
+        let blocked = self.modal_open() || self.state.job.as_ref().is_some_and(|job| !job.hidden);
         let input = self.ensure_address_input(panel_index, window, cx);
         let address = self.panel(panel_index).address();
         let editing = self
+            .state
             .address_edit
             .as_ref()
-            .is_some_and(|edit| edit.panel == panel_index && edit.input == input);
+            .is_some_and(|edit| edit.panel == panel_index);
         input.update(cx, |state, cx| state.set_disabled(blocked, cx));
         // Поле живёт всё время. Когда панель меняет путь без фокуса (Enter,
         // Backspace, дерево папок), подтягиваем его текст здесь же, чтобы
@@ -444,12 +441,13 @@ impl MainWindow {
             input.update(cx, |state, cx| state.set_value(address.clone(), window, cx));
         }
         let edit = self
+            .state
             .address_edit
             .as_ref()
-            .filter(|edit| edit.panel == panel_index && edit.input == input);
+            .filter(|edit| edit.panel == panel_index);
         let error = edit.and_then(|edit| edit.error.clone());
         let paste_input = input.clone();
-        let field = gpui_kit_theme::controls::frameless_input(&input)
+        let field = gpui_kit_theme::field::frameless_input(&input)
             // Вставку пути делаем сами: «Копировать как путь» в Проводнике
             // добавляет кавычки, а иногда и перевод строки. Заодно это
             // гарантирует Ctrl+V даже когда стандартная вставка поля молчит.
@@ -470,7 +468,10 @@ impl MainWindow {
         // длиннее поля, Input прокручен — хвост не рисуем, иначе он встал бы
         // в начало строки.
         let ghost = edit.and_then(|edit| {
-            let state = edit.input.read(cx);
+            let state = self.shell.address_inputs[panel_index]
+                .as_ref()
+                .expect("address edit has its input binding")
+                .read(cx);
             let value = state.value();
             let at_end = state.selected_range().is_empty()
                 && state.cursor_position().character as usize == value.encode_utf16().count()
@@ -510,57 +511,60 @@ impl MainWindow {
         // в 7-Zip FM. Открывается только по стрелке, поэтому при наборе пути
         // не перекрывает список.
         let dropdown_open = self
+            .state
             .address_dropdown
             .as_ref()
             .is_some_and(|dropdown| dropdown.panel == panel_index);
         let dropdown_tree = self
+            .state
             .address_dropdown
             .as_ref()
             .filter(|dropdown| dropdown.panel == panel_index)
-            .map(|dropdown| dropdown.tree.clone());
+            .map(|_| {
+                self.shell
+                    .address_tree
+                    .clone()
+                    .expect("address dropdown has its tree binding")
+            });
         let weak = cx.entity().downgrade();
-        let panel_width = if self.two_panel {
-            self.window_width / 2.
+        let panel_width = if self.state.two_panel {
+            self.shell.window_width / 2.
         } else {
-            self.window_width
+            self.shell.window_width
         };
         let dropdown_width = (panel_width - 24.).max(320.);
-        let folders = Popover::new(("address-folders", panel_index))
-            .anchor(Anchor::TopRight)
-            .offset(px(1.))
-            .open(dropdown_open)
-            .flex_none()
-            .trigger(
-                gpui_kit_theme::controls::compact_icon_button(
-                    ("address-folders-btn", panel_index),
-                    IconName::ChevronDown,
-                )
-                .tooltip("Папки")
-                .ghost()
-                .control_size()
-                .disabled(blocked),
+        let folders = gpui_kit_theme::menu::anchored_popup(
+            cx,
+            ("address-folders", panel_index),
+            gpui_kit_theme::button::compact_icon_button(
+                ("address-folders-btn", panel_index),
+                IconName::ChevronDown,
             )
-            .on_open_change({
-                let weak = weak.clone();
-                move |open, _window, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        if *open {
-                            this.open_address_dropdown(panel_index, cx);
-                        } else {
-                            this.close_address_dropdown(panel_index, cx);
-                        }
-                    });
+            .tooltip("Папки")
+            .ghost()
+            .control_size()
+            .disabled(blocked),
+            dropdown_open,
+            Anchor::TopRight,
+            px(1.),
+            move |open, this, _window, cx| {
+                if open {
+                    this.open_address_dropdown(panel_index, cx);
+                } else {
+                    this.close_address_dropdown(panel_index, cx);
                 }
-            })
-            .content({
+            },
+            {
                 let weak = weak.clone();
-                move |_state, window, cx| {
+                move |window, cx| {
                     let Some(tree) = dropdown_tree.clone() else {
                         return div().into_any_element();
                     };
-                    address_dropdown_view(tree, dropdown_width, weak.clone(), window, &mut *cx)
+                    address_dropdown_view(tree, dropdown_width, weak.clone(), window, cx)
                 }
-            });
+            },
+        )
+        .flex_none();
         v_flex()
             .border_b(gpui_kit_theme::PANE_UNDERLINE)
             .border_color(if active {
@@ -576,7 +580,7 @@ impl MainWindow {
                     .px_2()
                     .py(gpui_kit_theme::GAP_XXS)
                     .child(
-                        gpui_kit_theme::controls::compact_icon_button(
+                        gpui_kit_theme::button::compact_icon_button(
                             ("go-up", panel_index),
                             IconName::ArrowUp,
                         )
@@ -588,17 +592,17 @@ impl MainWindow {
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.activate_panel(panel_index);
-                                this.address_edit = None;
-                                this.address_dropdown = None;
+                                this.state.address_edit = None;
+                                this.state.address_dropdown = None;
                                 this.go_up(panel_index, window, cx);
-                                window.focus(&this.focus, cx);
+                                window.focus(&this.shell.focus, cx);
                                 this.sync_title(window);
                                 cx.notify();
                             },
                         )),
                     )
                     .child(
-                        gpui_kit_theme::controls::text_button(("go-root", panel_index), "\\")
+                        gpui_kit_theme::button::compact_button(("go-root", panel_index), "\\")
                             .tooltip("В корень (\\)")
                             .ghost()
                             .control_size()
@@ -606,15 +610,15 @@ impl MainWindow {
                             .disabled(blocked)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.activate_panel(panel_index);
-                                this.address_edit = None;
-                                this.address_dropdown = None;
+                                this.state.address_edit = None;
+                                this.state.address_dropdown = None;
                                 this.run_action(MenuAction::GoRoot, window, cx);
-                                window.focus(&this.focus, cx);
+                                window.focus(&this.shell.focus, cx);
                                 cx.notify();
                             })),
                     )
                     .child(
-                        gpui_kit_theme::controls::field_frame(
+                        gpui_kit_theme::field::field_frame(
                             &c.palette,
                             input.read(cx).focus_handle(cx).is_focused(window),
                             error.is_some(),
@@ -646,13 +650,13 @@ impl MainWindow {
             panel.load_ms.to_string()
         };
         let what = plural_objects(total);
-        let middle = if let Some(job) = &self.job {
+        let middle = if let Some(job) = &self.state.job {
             if job.hidden {
                 format!("{} · Подробнее…", job.text())
             } else {
                 job.text()
             }
-        } else if let Some(notice) = &self.notice {
+        } else if let Some(notice) = &self.state.notice {
             notice.clone()
         } else {
             match (&panel.error, panel.is_archive) {
@@ -664,17 +668,18 @@ impl MainWindow {
                 (None, false) => format!("{total} {what} · {size} · {ms} мс"),
             }
         };
-        let left = if self.two_panel {
+        let left = if self.state.two_panel {
             format!(
                 "Панель {} · выделено объектов: {selected} / {total}",
-                self.active_panel + 1
+                self.state.active_panel + 1
             )
         } else {
             format!("Выделено объектов: {selected} / {total}")
         };
-        let actionable = !self.modal_open() && (self.job.is_some() || self.notice.is_some());
+        let actionable =
+            !self.modal_open() && (self.state.job.is_some() || self.state.notice.is_some());
         let detail = if actionable {
-            gpui_kit_theme::controls::text_button(
+            gpui_kit_theme::button::compact_button(
                 "operation-details",
                 middle.lines().next().unwrap_or_default().to_string(),
             )
@@ -682,12 +687,12 @@ impl MainWindow {
             .min_w(px(0.))
             .tooltip(middle)
             .on_click(cx.listener(|this, _, window, cx| {
-                this.address_edit = None;
-                window.focus(&this.focus, cx);
-                if let Some(job) = &mut this.job {
+                this.state.address_edit = None;
+                window.focus(&this.shell.focus, cx);
+                if let Some(job) = &mut this.state.job {
                     job.hidden = false;
-                } else if let Some(notice) = &this.notice {
-                    this.modal = Some(Modal::Notice(notice.clone()));
+                } else if let Some(notice) = &this.state.notice {
+                    this.state.modal = Some(Modal::Notice(notice.clone()));
                 }
                 cx.notify();
             }))
@@ -724,7 +729,7 @@ impl MainWindow {
                     div()
                         .text_color(c.muted)
                         .whitespace_nowrap()
-                        .child(self.meter.status_text()),
+                        .child(self.state.meter.status_text()),
                 )
             })
     }
@@ -757,6 +762,8 @@ fn address_dropdown_view(
     let height = ((rows.max(1) as f32) * row_h + 6.)
         .max(row_h * 6.)
         .min(400.);
+    // Поверхность китового попапа добавляет отступ `GAP_XXS` по краям.
+    let pad = theme::rem() * gpui_kit_theme::GAP_XXS_REMS;
     let c = Colors::new(cx);
     let list = tree(&tree_state, move |index, entry, _selected, _window, cx| {
         let c = Colors::new(cx);
@@ -777,7 +784,7 @@ fn address_dropdown_view(
             .child(
                 Icon::new(IconName::Folder)
                     .size(px(theme::ICON_DETAILS))
-                    .text_color(c.warning),
+                    .text_color(gpui_kit_theme::roles::folder_icon(&c.palette)),
             )
             .child(
                 div()
@@ -805,302 +812,159 @@ fn address_dropdown_view(
                 .child(label),
         )
     })
-    .h(px(height))
+    .h(px((height - 2. * pad).max(0.)))
     .w_full();
-    div()
+    gpui_kit_theme::menu::popup_surface(&c.palette)
         .w(px(width))
         .h(px(height))
-        .bg(c.palette.panel)
-        .border_1()
-        .border_color(c.border)
-        .rounded(px(gpui_kit_theme::RADIUS_SURFACE))
         .overflow_hidden()
         .child(list)
         .into_any_element()
 }
 // ── ui_menu ──
-pub(crate) fn menu_row(label: SharedString, shortcut: &'static str, c: Colors) -> impl IntoElement {
-    h_flex()
-        .w_full()
-        .min_w(px(230.))
-        .h(px(theme::menu_item_h()))
-        .items_center()
-        .gap_2()
-        .child(
-            div()
-                .flex_1()
-                .text_body()
-                .line_height(relative(1.0))
-                .child(label),
-        )
-        .child(
-            div()
-                .text_body()
-                .text_color(c.muted)
-                .line_height(relative(1.0))
-                .child(shortcut),
-        )
-}
-
-/// Пункты верхнего меню для `dropdown_menu`. Обработчики идут через `WeakEntity`:
-/// попап живёт в слое кита и прямого доступа к нашему состоянию не имеет.
-pub(crate) fn build_popup(
-    menu: TopMenu,
-    popup: PopupMenu,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-    weak: WeakEntity<MainWindow>,
-    state: MenuState,
-) -> PopupMenu {
-    push_entries(popup, menu_entries(menu), window, cx, &weak, state)
-}
-
-/// Наполняет попап пунктами. Подменю — тот же список пунктов в своём попапе,
-/// поэтому функция рекурсивная.
-/// Подпись пункта меню.
-///
-/// Отдельная функция, потому что подпись может зависеть от состояния окна
-/// (например, от выбранного режима вида). Галочки и «✕» рисует сам попап,
-/// поэтому текст сюда не подмешивается.
-pub(crate) fn menu_label(label: &'static str, _state: &MenuState) -> SharedString {
-    label.into()
-}
-
-pub(crate) fn push_entries(
-    mut popup: PopupMenu,
+/// Пункты верхнего и контекстного меню → модель кита. Состояние (галочки,
+/// доступность) фиксируется на момент построения попапа, как раньше:
+/// попап создаётся заново при каждом открытии.
+pub(crate) fn menu_items(
     entries: &'static [MenuEntry],
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-    weak: &WeakEntity<MainWindow>,
     state: MenuState,
-) -> PopupMenu {
-    let c = Colors::new(cx);
-    for entry in entries {
-        if entry.separator {
-            popup = popup.separator();
-            continue;
-        }
+) -> Vec<gpui_kit_theme::menu::Item<MainWindow>> {
+    entries
+        .iter()
+        .map(|entry| convert_entry(entry, state))
+        .collect()
+}
 
-        if !entry.children.is_empty() {
-            // Подменю целиком из неготовых пунктов получает «✕» в колонке
-            // иконки: подпись остаётся как в 7-Zip, а неготовность видна сразу.
-            let all_pending = entry
+fn convert_entry(entry: &MenuEntry, state: MenuState) -> gpui_kit_theme::menu::Item<MainWindow> {
+    use gpui_kit_theme::menu::Item;
+    if entry.separator {
+        return Item::separator();
+    }
+    if !entry.children.is_empty() {
+        // Подменю целиком из неготовых пунктов получает «✕» в колонке
+        // иконки: подпись остаётся как в 7-Zip, а неготовность видна сразу.
+        let all_pending = entry
+            .children
+            .iter()
+            .all(|child| child.action.is_none() && child.children.is_empty());
+        let mut item = Item::new(entry.label).submenu(
+            entry
                 .children
                 .iter()
-                .all(|child| child.action.is_none() && child.children.is_empty());
-            let label = menu_label(entry.label, &state).to_string();
-            let icon = all_pending.then(|| Icon::new(IconName::X).text_color(c.muted));
-            let children = entry.children;
-            let weak = weak.clone();
-            popup = popup.submenu_with_icon(icon, label, window, cx, move |sub, window, cx| {
-                push_entries(sub, children, window, cx, &weak, state)
-            });
-            continue;
+                .map(|child| convert_entry(child, state))
+                .collect(),
+        );
+        if all_pending {
+            item = item.icon(IconName::X);
         }
-
-        let (ready, checked) = match entry.action {
-            None => (false, false),
-            Some(action) if !menu_action_enabled(action, state) => (false, false),
-            Some(action) => (true, menu_action_checked(action, state)),
-        };
-
-        let label = menu_label(entry.label, &state);
-        let shortcut = entry.shortcut;
-        let mut item = PopupMenuItem::element(move |_window, cx| {
-            menu_row(label.clone(), shortcut, Colors::new(cx))
-        });
-
-        if !ready {
-            if entry.action.is_none() {
-                // «✕» из набора кита: он стоит в общей колонке иконки, поэтому
-                // подпись не съезжает относительно рабочих пунктов.
-                item = item.icon(Icon::new(IconName::X).text_color(c.muted));
-            }
-            item = item.disabled(true);
-        } else {
-            if checked {
-                item = item.checked(true);
-            }
-            if let Some(action) = entry.action {
-                let weak = weak.clone();
-                item = item.on_click(move |_event, window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.run_action(action, window, cx));
-                });
-            }
-        }
-
-        popup = popup.item(item);
+        return item;
     }
-    popup
+    let mut item = Item::new(entry.label);
+    if !entry.shortcut.is_empty() {
+        item = item.shortcut(entry.shortcut);
+    }
+    match entry.action {
+        // «✕» из набора кита: он стоит в общей колонке иконки, поэтому
+        // подпись не съезжает относительно рабочих пунктов.
+        None => item.icon(IconName::X).enabled(false),
+        Some(action) if !menu_action_enabled(action, state) => item.enabled(false),
+        Some(action) => item
+            .checked(menu_action_checked(action, state))
+            .on_click(move |this, window, cx| this.run_action(action, window, cx)),
+    }
 }
 
 impl MainWindow {
-    /// Создать попап меню заново: в нём зафиксированы галочки и доступность.
-    fn build_menu_popup(&mut self, menu: TopMenu, window: &mut Window, cx: &mut Context<Self>) {
-        let weak = cx.entity().downgrade();
-        let state = self.menu_state();
-        let popup = PopupMenu::build(window, cx, move |popup, window, cx| {
-            build_popup(menu, popup, window, cx, weak, state)
-        });
-        popup.focus_handle(cx).focus(window, cx);
-        self.menu_subscription = Some(cx.subscribe_in(
-            &popup,
-            window,
-            |this, _, _: &DismissEvent, window, cx| this.close_menu(window, cx),
-        ));
-        self.menu_popup = Some(popup);
-    }
-
-    /// Закрыть меню. Фокус возвращаем списку, только если он остался в попапе:
-    /// при выборе пункта фокус уже мог уйти в открывшийся диалог.
-    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let popup_focused = self
-            .menu_popup
-            .as_ref()
-            .is_some_and(|popup| popup.read(cx).focus_handle(cx).contains_focused(window, cx));
-        self.open_menu = None;
-        self.menu_popup = None;
-        self.menu_subscription = None;
-        if popup_focused {
-            self.focus.focus(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn toggle_menu(&mut self, menu: TopMenu, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_menu == Some(menu) {
-            self.close_menu(window, cx);
-            return;
-        }
-        self.open_menu = Some(menu);
-        // Старый попап и его подписка больше не нужны.
-        self.menu_popup = None;
-        self.menu_subscription = None;
-        self.build_menu_popup(menu, window, cx);
-        cx.notify();
-    }
-
-    /// Наведение на соседний пункт при уже открытом меню переключает попап —
-    /// как в Windows, без повторного клика.
-    fn menu_hovered(&mut self, menu: TopMenu, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_menu.is_some() && self.open_menu != Some(menu) {
-            self.toggle_menu(menu, window, cx);
-        }
-    }
-
-    /// Семейная полоса заголовка с PopupMenu: вложенные меню и фокус
-    /// остаются под управлением компонента.
+    /// Семейная полоса заголовка: состояние, попап и поведение — в ките
+    /// (`menu_bar` на канонической поверхности чекера), пункты — моделью
+    /// кита поверх наших `MenuEntry`.
     fn menu_row(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        // `--menu-view` (и любой внешний код) может выставить `open_menu`
-        // до первого кадра. Попап тогда создаём здесь же.
-        if let Some(menu) = self.open_menu
-            && self.menu_popup.is_none()
-        {
-            self.build_menu_popup(menu, window, cx);
-        }
-        let open = self.open_menu;
-        let popup = self.menu_popup.clone();
-
-        let mut items = Vec::new();
-
-        for menu in [
+        let state = self.menu_state();
+        let sections = [
             TopMenu::File,
             TopMenu::Edit,
             TopMenu::View,
             TopMenu::Favorites,
             TopMenu::Service,
             TopMenu::Help,
-        ] {
-            let is_open = open == Some(menu);
-            let trigger =
-                gpui_kit_theme::menu::popup_menu_trigger(("menu", menu.index()), menu.title())
-                    .control_size()
-                    .text_body()
-                    .disabled(
-                        self.modal_open()
-                            || window.has_active_dialog(cx)
-                            || self.job.as_ref().is_some_and(|job| !job.hidden),
-                    )
-                    .open(is_open)
-                    // Открытие/закрытие — на нажатие, как в китовом `AppMenuBar`.
-                    // На `on_click` клик по уже открытому заголовку сначала уходил
-                    // в «клик вне попапа» (попап закрывался), а затем снова
-                    // открывал его: меню не пряталось.
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _event, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            this.toggle_menu(menu, window, cx);
-                        }),
-                    )
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        // Нажатие уже обработано выше; клавиатурный клик
-                        // (женевский аналог нажатия) — тоже.
-                        if matches!(event, ClickEvent::Mouse(_)) {
-                            return;
-                        }
-                        this.toggle_menu(menu, window, cx);
-                    }));
-
-            let mut item = div()
-                .id(("menu-item", menu.index()))
-                .relative()
-                .child(trigger)
-                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                    if *hovered {
-                        this.menu_hovered(menu, window, cx);
-                    }
-                }));
-
-            if is_open && let Some(popup) = popup.clone() {
-                let popup = popup.into_any_element();
-                item = item.child(deferred(
-                    anchored()
-                        .anchor(Anchor::TopLeft)
-                        .snap_to_window_with_margin(px(8.))
-                        .child(div().size_full().occlude().top_1().child(popup)),
-                ));
-            }
-
-            items.push(item.into_any_element());
-        }
-        gpui_kit_theme::menu::popup_menu_bar(items)
+        ]
+        .into_iter()
+        .map(|menu| (menu.title().into(), menu_items(menu_entries(menu), state)))
+        .collect();
+        let disabled = self.modal_open()
+            || window.has_active_dialog(cx)
+            || self.state.job.as_ref().is_some_and(|job| !job.hidden);
+        gpui_kit_theme::menu::menu_bar(
+            cx,
+            window,
+            &self.shell.caption,
+            sections,
+            disabled,
+            Some(self.shell.focus.clone()),
+        )
     }
 }
 impl MainWindow {
-    fn title_theme_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let selected = self.theme_pref.normalize();
-        let view = cx.entity();
-        let button =
-            gpui_kit_theme::controls::caption_icon_button("title-theme", selected.icon_name())
-                .tooltip(format!("Тема: {}", selected.label()))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, _cx| {
-                    for &(preference, title) in ThemePreference::options() {
-                        let view = view.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(title)
-                                .checked(selected == preference)
-                                .on_click(window.listener_for(
-                                    &view,
-                                    move |this, _, window, cx| {
-                                        this.theme_pref = preference;
-                                        this.notice = theme::apply(preference, Some(window), cx)
-                                            .or_else(|| {
-                                                Some(format!("Тема: {}", preference.label()))
-                                            });
-                                        cx.notify();
-                                    },
-                                )),
-                        );
-                    }
-                    menu
-                });
-        button.into_any_element()
+    /// Кнопка темы в заголовке: иконка текущего режима, попап — то же
+    /// каноническое меню кита, что у полосы разделов.
+    fn theme_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut items: Vec<gpui_kit_theme::menu::Item<MainWindow>> = Vec::new();
+        for (preference, title) in ThemePreference::options() {
+            let preference = *preference;
+            items.push(
+                gpui_kit_theme::menu::Item::new(*title)
+                    .icon(preference.icon_name())
+                    .checked(preference.normalize() == self.state.theme_pref.normalize())
+                    .on_click(
+                        move |this: &mut MainWindow,
+                              window: &mut Window,
+                              cx: &mut Context<MainWindow>| {
+                            this.pick_theme(preference, window, cx)
+                        },
+                    ),
+            );
+        }
+        items.push(gpui_kit_theme::menu::Item::separator());
+        items.push(
+            gpui_kit_theme::menu::Item::new("Большие иконки")
+                .checked(self.state.large_icons)
+                .on_click(
+                    |this: &mut MainWindow, window: &mut Window, cx: &mut Context<MainWindow>| {
+                        this.toggle_large_icons(window, cx)
+                    },
+                ),
+        );
+        gpui_kit_theme::menu::caption_theme_button(
+            cx,
+            window,
+            &self.shell.caption,
+            "theme-menu",
+            self.state.theme_pref.icon_name(),
+            "Тема",
+            items,
+        )
+    }
+
+    fn pick_theme(
+        &mut self,
+        preference: ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.theme_pref = preference;
+        self.state.notice = theme::apply(preference, Some(window), cx)
+            .or_else(|| Some(format!("Тема: {}", preference.label())));
+        cx.notify();
+    }
+
+    /// «Большие иконки» из меню темы: масштаб тулбара ×1.5 (сессия).
+    fn toggle_large_icons(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.state.large_icons = !self.state.large_icons;
+        cx.notify();
     }
 }
 
@@ -1120,17 +984,6 @@ pub(crate) trait ControlSized: Sizable + Sized {
 
 impl<T: Sizable> ControlSized for T {}
 
-/// Поле ввода в едином размере. Высота, отступы и рамка — из семейной шкалы;
-/// кегль остаётся нашим единственным.
-/// `focus_bordered(false)` оставляем по умолчанию: в диалогах рамку рисует
-/// контейнер, иначе кит кладёт поверх вторую.
-pub(crate) fn control_input(_cx: &App, state: &Entity<InputState>) -> Input {
-    Input::new(state)
-        .control_size()
-        .text_body()
-        .focus_bordered(false)
-}
-
 /// Form input with the family's surface, border and focus ring.
 pub(crate) fn framed_input(
     cx: &App,
@@ -1139,11 +992,11 @@ pub(crate) fn framed_input(
     disabled: bool,
 ) -> Div {
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
-    gpui_kit_theme::controls::field_frame(
+    gpui_kit_theme::field::field_frame(
         &gpui_kit_theme::active_palette(cx),
         focused,
         false,
-        gpui_kit_theme::controls::frameless_input(state).disabled(disabled),
+        gpui_kit_theme::field::frameless_input(state).disabled(disabled),
     )
 }
 
@@ -1154,9 +1007,9 @@ pub(crate) fn framed_input(
 /// `px_*`/`py_*`: рядом это сразу видно. Панель меню и тулбар — отдельное
 /// исключение: они остаются плоскими, как в 7-Zip FM.
 pub(crate) fn ui_button(_cx: &App, id: impl Into<ElementId> + 'static) -> Button {
-    // Семейная кнопка диалога: компактный размер, один кегль и тонкая рамка
+    // Семейная кнопка диалога: ширина диалога, один кегль и тонкая рамка
     // вместо платформенного варианта.
-    gpui_kit_theme::controls::text_button(id, "")
+    gpui_kit_theme::button::dialog_button(id, "")
 }
 
 /// Значки файловой панели — те же семейные роли, что в Total Navigator.
@@ -1191,62 +1044,126 @@ pub(crate) fn entry_icon(
 }
 
 pub(crate) fn dialog_button(
-    cx: &App,
     id: impl Into<ElementId> + 'static,
     label: impl Into<SharedString> + 'static,
 ) -> Button {
-    let _ = cx;
-    gpui_kit_theme::controls::dialog_button(id, label)
+    gpui_kit_theme::button::dialog_button(id, label)
 }
 
-/// Крестик закрытия: одна кнопка на все диалоги и дерево папок.
-pub(crate) fn close_button(cx: &App, id: &'static str) -> Button {
-    let _ = cx;
-    gpui_kit_theme::controls::compact_icon_button(id, IconName::Close)
-        .ghost()
-        .accessibility_label("Закрыть")
-        .tooltip("Закрыть (Esc)")
+/// Части модального диалога для стека фреймворка: заголовок, ширина, тело
+/// и футер. Диспетчер собирает их из состояния окна на каждый рендер
+/// диалога; закрытие (Esc/крестик/клик) ведёт `on_cancel` в `sync_dialogs`.
+pub(crate) struct ModalParts {
+    pub(crate) title: SharedString,
+    pub(crate) width: f32,
+    pub(crate) body: AnyElement,
+    pub(crate) footer: AnyElement,
 }
 
-/// Семейный модальный слой с отдельным идентификатором для каждого вызова.
-#[track_caller]
-pub(crate) fn dialog_layer(c: &Colors, card: impl IntoElement) -> impl IntoElement {
-    let location = std::panic::Location::caller();
-    gpui_kit_theme::dialog::shell_layer(
-        SharedString::from(format!("dialog-{}-{}", location.file(), location.line())),
-        c.overlay(),
-        true,
-        false,
-        card,
-    )
-}
+impl MainWindow {
+    fn modal_parts(&self, window: &Window, cx: &mut Context<Self>) -> Option<ModalParts> {
+        let mut parts = match &self.state.modal {
+            Some(Modal::Create(_)) => self.dialog_parts(window, cx),
+            Some(Modal::Extract(_)) => self.extract_parts(window, cx),
+            Some(Modal::Test(_)) => self.test_parts(window, cx),
+            Some(Modal::TestResult(_)) => self.test_result_parts(window, cx),
+            Some(Modal::Open(_)) => self.open_parts(window, cx),
+            Some(Modal::Hash(_)) => self.hash_parts(window, cx),
+            Some(Modal::Prompt(_)) => self.prompt_parts(window, cx),
+            Some(Modal::Transfer(_)) => self.transfer_parts(window, cx),
+            Some(Modal::Bench(_)) => self.bench_parts(window, cx),
+            Some(Modal::About) => self.about_parts(window, cx),
+            Some(Modal::Notice(text)) => self.notice_parts(text, window, cx),
+            None => None,
+        }?;
+        // Тело — в китовом скролл-теле; Enter подтверждает из любого поля
+        // (повторный submit безопасен: submit берёт модалку один раз).
+        parts.body =
+            gpui_kit_theme::dialog::body("app-modal-body", &self.shell.modal_scroll, parts.body)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "enter" {
+                        this.confirm_modal(cx);
+                        cx.notify();
+                    }
+                }))
+                .into_any_element();
+        Some(parts)
+    }
 
-/// Общий семейный каркас, состояние и действия остаются в приложении.
-#[track_caller]
-pub(crate) fn dialog_card(
-    width: f32,
-    title: impl Into<SharedString>,
-    close: impl IntoElement,
-    body: impl IntoElement,
-    footer: impl IntoElement,
-    c: &Colors,
-    scroll: &ScrollHandle,
-) -> impl IntoElement {
-    let location = std::panic::Location::caller();
-    let body_id = SharedString::from(format!(
-        "dialog-body-{}-{}",
-        location.file(),
-        location.line()
-    ));
-    let header = gpui_kit_theme::dialog::header(
-        &c.palette,
-        c.window_active,
-        title,
-        Some(close.into_any_element()),
-    );
-    gpui_kit_theme::dialog::card(&c.palette, px(width), header)
-        .child(gpui_kit_theme::dialog::body(body_id, scroll, body))
-        .child(footer)
+    fn hosted(parts: ModalParts) -> gpui_kit_theme::dialog::HostedParts {
+        gpui_kit_theme::dialog::HostedParts {
+            title: parts.title,
+            width: px(parts.width),
+            overlay_closable: false,
+            body: parts.body,
+            footer: parts.footer,
+        }
+    }
+
+    /// Синхронизация стека фреймворк-диалогов с состоянием окна: прогресс
+    /// снизу, модалка посередине, дерево папок сверху.
+    fn sync_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let want_progress =
+            self.state.job.as_ref().is_some_and(|job| !job.hidden) || self.state.done_job.is_some();
+        if want_progress && self.shell.progress_dialog.is_none() {
+            let id = gpui_kit_theme::dialog::open_hosted(
+                window,
+                cx,
+                |this, window, cx| this.progress_parts(window, cx).map(Self::hosted),
+                |this, window, cx| {
+                    if this.state.done_job.is_some() {
+                        this.state.done_job = None;
+                    } else {
+                        this.job_to_background();
+                    }
+                    window.focus(&this.shell.focus, cx);
+                    cx.notify();
+                },
+            );
+            self.shell.progress_dialog = Some(id);
+        } else if !want_progress && let Some(id) = self.shell.progress_dialog.take() {
+            gpui_kit_theme::dialog::close_hosted(window, cx, id);
+        }
+
+        let want_kind = self.state.modal.as_ref().map(Modal::kind);
+        if self.shell.modal_dialog.as_ref().map(|(kind, _)| *kind) != want_kind {
+            if let Some((_, id)) = self.shell.modal_dialog.take() {
+                gpui_kit_theme::dialog::close_hosted(window, cx, id);
+            }
+            if let Some(kind) = want_kind {
+                let id = gpui_kit_theme::dialog::open_hosted(
+                    window,
+                    cx,
+                    |this, window, cx| this.modal_parts(window, cx).map(Self::hosted),
+                    |this, window, cx| {
+                        this.close_modal();
+                        this.state.folder_picker = None;
+                        window.focus(&this.shell.focus, cx);
+                        cx.notify();
+                    },
+                );
+                self.shell.modal_dialog = Some((kind, id));
+            }
+        }
+
+        if self.state.folder_picker.is_some() && self.shell.picker_dialog.is_none() {
+            let id = gpui_kit_theme::dialog::open_hosted(
+                window,
+                cx,
+                |this, window, cx| this.folder_picker_parts(window, cx).map(Self::hosted),
+                |this, window, cx| {
+                    this.state.folder_picker = None;
+                    window.focus(&this.shell.focus, cx);
+                    cx.notify();
+                },
+            );
+            self.shell.picker_dialog = Some(id);
+        } else if self.state.folder_picker.is_none()
+            && let Some(id) = self.shell.picker_dialog.take()
+        {
+            gpui_kit_theme::dialog::close_hosted(window, cx, id);
+        }
+    }
 }
 
 impl MainWindow {
@@ -1306,20 +1223,6 @@ impl MainWindow {
         // Та же кнопка, что и живая, только disabled: высота, отступы, кегль и
         // вариант те же. Раньше это был свой div с другими метриками.
         ui_button(cx, label).label(label).disabled(true)
-    }
-
-    /// Крестик в заголовке диалога.
-    pub(crate) fn dialog_close(
-        &self,
-        id: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        close_button(cx, id).on_click(cx.listener(|this, _event, window, cx| {
-            this.close_modal();
-            this.folder_picker = None;
-            window.focus(&this.focus, cx);
-            cx.notify();
-        }))
     }
 }
 
@@ -1828,15 +1731,15 @@ impl MainWindow {
     pub(crate) fn menu_state(&self) -> MenuState {
         let panel = self.active();
         MenuState {
-            can_work_with_archive: self.job.is_none() && self.action_archive().is_some(),
+            can_work_with_archive: self.state.job.is_none() && self.action_archive().is_some(),
             sort_key: panel.sort_key,
             view: panel.view_mode,
-            two_panel: self.two_panel,
-            theme: self.theme_pref,
-            font: self.font_scale,
+            two_panel: self.state.two_panel,
+            theme: self.state.theme_pref,
+            font: self.state.font_scale,
             has_selection: !panel.selection.is_empty(),
             in_archive: panel.is_archive,
-            busy: self.job.is_some(),
+            busy: self.state.job.is_some(),
         }
     }
 
@@ -1858,6 +1761,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         if self
+            .state
             .job
             .as_ref()
             .is_some_and(|job| job.kind.tool_action() == action)
@@ -1924,17 +1828,20 @@ impl MainWindow {
             MenuAction::SelectByType => self.select_same_type(false),
             MenuAction::DeselectByType => self.select_same_type(true),
             MenuAction::Refresh => {
-                let index = self.active_panel;
+                let index = self.state.active_panel;
                 self.reload_panel(index, cx, move |this, _| {
-                    this.notice = Some(format!("Обновлено за {} мс", this.panels[index].load_ms));
+                    this.state.notice = Some(format!(
+                        "Обновлено за {} мс",
+                        this.state.panels[index].load_ms
+                    ));
                 });
             }
             MenuAction::GoUp => {
-                self.go_up(self.active_panel, window, cx);
+                self.go_up(self.state.active_panel, window, cx);
                 self.sync_title(window);
             }
             MenuAction::GoRoot => {
-                let index = self.active_panel;
+                let index = self.state.active_panel;
                 self.go_root(index, window, cx);
                 self.sync_title(window);
             }
@@ -1942,10 +1849,30 @@ impl MainWindow {
             MenuAction::SortType => self.sort_by(SortKey::Type),
             MenuAction::SortSize => self.sort_by(SortKey::Size),
             MenuAction::SortModified => self.sort_by(SortKey::Modified),
-            MenuAction::ViewLargeIcons => self.active_mut().set_view(ViewMode::LargeIcons),
-            MenuAction::ViewSmallIcons => self.active_mut().set_view(ViewMode::SmallIcons),
-            MenuAction::ViewList => self.active_mut().set_view(ViewMode::List),
-            MenuAction::ViewDetails => self.active_mut().set_view(ViewMode::Details),
+            MenuAction::ViewLargeIcons => {
+                let cursor = self.active_mut().set_view(ViewMode::LargeIcons);
+                if let Some(index) = cursor {
+                    self.scroll_panel_to_entry(self.state.active_panel, index);
+                }
+            }
+            MenuAction::ViewSmallIcons => {
+                let cursor = self.active_mut().set_view(ViewMode::SmallIcons);
+                if let Some(index) = cursor {
+                    self.scroll_panel_to_entry(self.state.active_panel, index);
+                }
+            }
+            MenuAction::ViewList => {
+                let cursor = self.active_mut().set_view(ViewMode::List);
+                if let Some(index) = cursor {
+                    self.scroll_panel_to_entry(self.state.active_panel, index);
+                }
+            }
+            MenuAction::ViewDetails => {
+                let cursor = self.active_mut().set_view(ViewMode::Details);
+                if let Some(index) = cursor {
+                    self.scroll_panel_to_entry(self.state.active_panel, index);
+                }
+            }
             MenuAction::TwoPanels => {
                 self.toggle_two_panels(cx);
                 self.sync_title(window);
@@ -1964,28 +1891,31 @@ impl MainWindow {
             MenuAction::TestArchive => self.test_current(window, cx),
             MenuAction::Benchmark => self.open_bench(cx),
             MenuAction::Theme(preference) => {
-                self.theme_pref = preference;
+                self.state.theme_pref = preference;
                 // Если тему не удалось применить, причина важнее подписи:
                 // иначе человек видит «Тема: …», а на экране старая палитра.
-                self.notice = theme::apply(preference, Some(window), cx)
+                self.state.notice = theme::apply(preference, Some(window), cx)
                     .or_else(|| Some(format!("Тема: {}", preference.label())));
             }
             MenuAction::Font(scale) => {
-                self.font_scale = scale;
+                self.state.font_scale = scale;
                 theme::set_font_scale(scale);
                 // Кегль живёт в теме, поэтому после смены масштаба её надо
                 // применить заново — иначе Root оставит старый rem.
-                self.notice = theme::apply(self.theme_pref, Some(window), cx)
+                self.state.notice = theme::apply(self.state.theme_pref, Some(window), cx)
                     .or_else(|| Some(format!("Шрифт: {}", scale.label())));
             }
-            MenuAction::About => self.modal = Some(Modal::About),
+            MenuAction::About => self.state.modal = Some(Modal::About),
         }
         cx.notify();
     }
 
     /// Сортировка из меню: выбранная колонка, всегда по возрастанию.
     pub(crate) fn sort_by(&mut self, key: SortKey) {
-        self.active_mut().set_sort(key, true);
+        let cursor = self.active_mut().set_sort(key, true);
+        if let Some(index) = cursor {
+            self.scroll_panel_to_entry(self.state.active_panel, index);
+        }
     }
 }
 
@@ -1994,7 +1924,8 @@ mod tests_menu {
     // Не `super::*`: он тянет макрос `test` из prelude кита, и `#[test]`
     // уходит в рекурсию. Импортируем только нужные имена.
     use super::{MenuAction, MenuState, menu_action_checked, view_menu};
-    use crate::prelude::{FontScale, SortKey, ThemePreference, ViewMode};
+    use crate::biz::panel::ViewMode;
+    use crate::{FontScale, SortKey, ThemePreference};
 
     fn state() -> MenuState {
         MenuState {

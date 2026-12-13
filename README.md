@@ -10,7 +10,7 @@
 |---|---|
 | `crates/core` | вся логика без UI: листинг, создание, распаковка, проверка, файловые операции |
 | `crates/cli` | headless-обвязка ядра для окружений без GUI и для smoke-проверок |
-| `crates/app` | GUI на GPUI (`gpui-kit`) |
+| `crates/app` | GUI на чистом xgpui + семейном ките `xgpui-pure-theme` |
 
 ## Сборка и запуск
 

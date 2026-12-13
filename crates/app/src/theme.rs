@@ -26,29 +26,20 @@
 //! на каждой отрисовке делает `window.set_rem_size(theme.font_size)`, поэтому
 //! кегль живёт в теме, а не в окне. Подробности — в комментарии к [`init`].
 
-use crate::prelude::*;
-use crate::window::ViewMode;
+use crate::biz::panel::ViewMode;
+use crate::{Duration, Entry, PathBuf, file_extension};
 use gpui_kit::component::Size;
 use gpui_kit::component::Theme;
 use gpui_kit::*;
+
+pub(crate) use crate::biz::state::FontScale;
 pub(crate) use gpui_kit_theme::ThemePreference;
-use gpui_kit_theme::{DROPDOWN_ROW_REMS, ICON_LARGE_PX, ICON_SMALL_PX, ROW_HEIGHT_REMS, TEXT_REMS};
+use gpui_kit_theme::{ICON_LARGE_PX, ICON_SMALL_PX, TEXT_REMS};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
-
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum FontScale {
-    /// Системный кегль: его задаёт `gpui-kit-theme` из настроек ОС.
-    #[default]
-    System,
-    Small,
-    Medium,
-    Large,
-}
 
 /// База ручных ступеней — 9 pt, то есть 12 px при 100 %.
 ///
@@ -69,12 +60,10 @@ const MIN_BODY_PX: f32 = 12.0;
 /// `gpui-kit-theme`, чтобы метрики окна считались от того же числа.
 static SYSTEM_FONT_PX: AtomicU32 = AtomicU32::new(MANUAL_BODY_PX.to_bits());
 
-/// Метрики списка, шапки и меню из системной темы. Как и кегль, они нужны без
+/// Метрики списка и шапки из системной темы. Как и кегль, они нужны без
 /// `Context` — в попадании мышью и в виртуализации, — поэтому лежат в атомиках,
 /// а [`apply`] обновляет их вместе с темой.
 static ROW_HEIGHT_PX: AtomicU32 = AtomicU32::new(18.0f32.to_bits());
-static HEADER_HEIGHT_PX: AtomicU32 = AtomicU32::new(28.0f32.to_bits());
-static MENU_ITEM_HEIGHT_PX: AtomicU32 = AtomicU32::new(19.0f32.to_bits());
 
 fn metric(slot: &AtomicU32) -> f32 {
     f32::from_bits(slot.load(Ordering::Relaxed))
@@ -164,8 +153,6 @@ pub(crate) fn font_size() -> f32 {
 /// разъезжаются по высоте, а «мелкое» поле ещё и печатает другим кеглем.
 pub const CONTROL_SIZE: Size = gpui_kit_theme::CONTROL_SIZE;
 
-pub(crate) use gpui_kit_theme::TextToken;
-
 /// Округление до целого пикселя: метрики ниже считаются от [`rem`], но высоты
 /// строк и шапки должны быть целыми, иначе текст садится между пикселями.
 fn snap(value: f32) -> f32 {
@@ -178,20 +165,10 @@ pub(crate) fn row_h() -> f32 {
     snap(metric(&ROW_HEIGHT_PX))
 }
 
-/// Шаг строки меню из семейной шкалы (`DROPDOWN_ROW`), но не меньше строки
-/// текста: иначе подпись обрежется.
-pub(crate) fn menu_item_h() -> f32 {
-    snap(metric(&MENU_ITEM_HEIGHT_PX))
-}
-
-/// Шапка таблицы: семейный ритм строки, но не меньше текста.
-pub(crate) fn header_h() -> f32 {
-    snap(metric(&HEADER_HEIGHT_PX))
-}
-
-/// Ширина полосы прокрутки.
+/// Ширина полосы прокрутки: семейный токен кита (`SCROLLBAR_WIDTH`), тот же
+/// в шапке, строках и самом скроллбаре.
 pub(crate) fn scrollbar_w() -> f32 {
-    snap(rem() * 1.1)
+    gpui_kit_theme::SCROLLBAR_WIDTH
 }
 
 /// Размеры значков — семейные токены `ICON_SMALL` / `ICON_LARGE`.
@@ -250,20 +227,19 @@ pub struct Colors {
     pub primary: Hsla,
     pub muted: Hsla,
     pub danger: Hsla,
-    pub warning: Hsla,
     /// Фон шапки таблицы — семантический токен темы (`list.head`): он и задуман
     /// для списков и виден в обеих темах.
     pub list_head: Hsla,
     list_hover: Hsla,
     list_active: Hsla,
-    overlay: Hsla,
 }
 
 impl Colors {
     /// Единственный адаптер семейной палитры в цвета окна.
     ///
-    /// Все роли — семейные, включая `overlay` (затемнение под модальным
-    /// слоем): фреймворковая тема здесь не читается.
+    /// Все роли — семейные: фреймворковая тема здесь не читается.
+    /// Затемнение под модальными диалогами рисует стек диалогов кита из
+    /// той же палитры, поэтому `overlay` сюда не зеркалится.
     pub fn new(cx: &App) -> Self {
         Self::from_palette(&gpui_kit_theme::active_palette(cx))
     }
@@ -278,11 +254,9 @@ impl Colors {
             primary: theme.accent,
             muted: theme.text_muted,
             danger: theme.danger,
-            warning: theme.warning,
             list_head: theme.chrome,
             list_hover: theme.row_hover,
             list_active: theme.row_selected,
-            overlay: theme.overlay,
         }
     }
 
@@ -301,27 +275,21 @@ impl Colors {
         self.list_active
     }
 
-    /// Затемнение под модальным диалогом.
-    pub fn overlay(&self) -> Hsla {
-        self.overlay
-    }
-
     /// Ошибка в области списка.
     pub fn error(&self) -> Hsla {
         self.danger
     }
 
     /// Строка-цель перетаскивания: заметнее выделения, но на том же акценте.
-    ///
-    /// Ступень лестницы, а не число: `OPACITY_DISABLED` — самый сильный
-    /// полутон семьи, поэтому цель перетаскивания читается поверх любой панели.
+    /// Рецепт — роль кита (`roles::drop_target_background`).
     pub fn drop_target(&self) -> Hsla {
-        gpui_kit_theme::tint(self.primary, gpui_kit_theme::OPACITY_DISABLED)
+        gpui_kit_theme::roles::drop_target_background(&self.palette)
     }
 
     /// Панель, готовая принять файлы: общий фон цели перетаскивания.
+    /// Рецепт — роль кита (`roles::drop_zone_background`).
     pub fn drop_zone(&self) -> Hsla {
-        gpui_kit_theme::tint(self.primary, gpui_kit_theme::TINT_HOVER)
+        gpui_kit_theme::roles::drop_zone_background(&self.palette)
     }
 }
 
@@ -408,20 +376,11 @@ pub(crate) fn apply(
 
 /// Раскладывает семейные метрики по атомикам окна.
 ///
-/// Высоты списка, шапки и меню нужны без `Context`, поэтому их нельзя читать
-/// из темы на месте. Строка, шапка и меню берут семейную шкалу.
+/// Высота строки списка нужна без `Context`, поэтому её нельзя читать из
+/// темы на месте. Строка берёт семейную шкалу.
 fn apply_metrics() {
-    let own_line = (font_size() * 1.25).ceil();
     let row = gpui_kit_theme::panel_row_px(rem());
     set_metric(&ROW_HEIGHT_PX, row);
-    set_metric(
-        &HEADER_HEIGHT_PX,
-        snap(ROW_HEIGHT_REMS * rem()).max(own_line).max(row),
-    );
-    set_metric(
-        &MENU_ITEM_HEIGHT_PX,
-        snap(DROPDOWN_ROW_REMS * rem()).max(own_line),
-    );
 }
 
 #[cfg(test)]
@@ -889,7 +848,7 @@ mod tests_icons {
     // Не `super::*`: он тянет макрос `test` из prelude кита, и `#[test]`
     // раскручивается сам в себя до предела рекурсии.
     use super::{IconKey, icon_names, ini_value, key_for, theme_candidates};
-    use crate::prelude::PathBuf;
+    use crate::PathBuf;
 
     #[test]
     fn extension_key_folds_case_and_ignores_leading_dot() {

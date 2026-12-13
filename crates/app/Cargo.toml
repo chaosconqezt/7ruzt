@@ -1,5 +1,7 @@
 [package]
 name = "archiver-app"
+# `cargo run` из корня воркспейса запускает именно GUI, а не CLI.
+default-run = "archiver-app"
 description = "GUI на GPUI: оболочка 7-Zip File Manager"
 version.workspace = true
 edition.workspace = true

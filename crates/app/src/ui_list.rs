@@ -1,5 +1,21 @@
-use crate::prelude::*;
-use gpui_kit::component::menu::ContextMenuExt as _;
+use crate::biz::panel::ViewMode;
+use crate::input::{
+    DRAG_THRESHOLD, panel_below_rows, panel_entry_at, panel_rubber_finish, panel_rubber_start,
+    panel_rubber_update,
+};
+use crate::theme;
+use crate::theme::{Colors, EntryIcon, IconSize};
+use crate::ui::{entry_icon, menu_items};
+use crate::window::MainWindow;
+use crate::{
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, ExternalDragPayload, ExternalPaths,
+    FileDragPaths, FluentBuilder, InputState, InteractiveElement, IntoElement, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuf, Render,
+    SortKey, StatefulInteractiveElement, Styled, WeakEntity, Window, div, h_flex, is_archive_name,
+    px, uniform_list,
+};
+use gpui_kit_theme::TextToken;
+
 /// Какие колонки влезают в ширину панели.
 ///
 /// Ширины колонок фиксированные, а в двухпанельном режиме на панель приходится
@@ -119,70 +135,9 @@ fn drag_ghost(label: String, cx: &mut App) -> impl IntoElement {
 impl MainWindow {
     /// Набор колонок панели: в двухпанельном режиме на неё приходится половина окна.
     pub(crate) fn columns(&self, _panel_index: usize) -> Columns {
-        let divider = if self.two_panel { 1. } else { 0. };
-        let width = (self.window_width - divider) / self.panel_count() as f32;
+        let divider = if self.state.two_panel { 1. } else { 0. };
+        let width = (self.shell.window_width - divider) / self.panel_count() as f32;
         Columns::for_width(width)
-    }
-
-    /// Ячейка шапки: клик сортирует по колонке, активная показывает направление.
-    ///
-    /// `None` — колонка без данных: стрелки и обработчика нет, иначе живая
-    /// кнопка сортировала бы «в никуда».
-    ///
-    /// Текст всех заголовков — по центру, независимо от того, как выровнены
-    /// данные в колонке: так шапка выглядит ровно при любой ширине окна.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn header_cell(
-        &self,
-        panel_index: usize,
-        label: &'static str,
-        width: Option<f32>,
-        key: Option<SortKey>,
-        c: &Colors,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let panel = self.panel(panel_index);
-        let marker = match key {
-            Some(key) if panel.sort_key == key => {
-                if panel.sort_asc {
-                    " ^"
-                } else {
-                    " v"
-                }
-            }
-            _ => "",
-        };
-
-        let mut cell = div()
-            // id по метке, а не по SortKey: «Размер», «Папок» и «Файлов»
-            // сортируют по одному ключу, но id элементов должны быть разными.
-            .id(format!("head-{label}-{panel_index}"))
-            .h_full()
-            .px_2()
-            .border_r_1()
-            .border_color(c.border)
-            .text_color(c.muted)
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .text_left()
-            .child(format!("{label}{marker}"));
-
-        if let Some(key) = key {
-            cell = cell
-                .cursor_pointer()
-                .hover(|style| style.bg(c.hover()))
-                .on_click(cx.listener(move |this, _event, window, cx| {
-                    this.activate_panel(panel_index);
-                    this.panel_mut(panel_index).toggle_sort(key);
-                    this.sync_title(window);
-                    cx.notify();
-                }));
-        }
-
-        match width {
-            Some(width) => cell.w(px(width)),
-            None => cell.flex_1(),
-        }
     }
 
     pub(crate) fn header_row(
@@ -192,83 +147,82 @@ impl MainWindow {
     ) -> impl IntoElement + use<> {
         let c = Colors::new(cx);
         let columns = self.columns(panel_index);
-        let mut row = h_flex()
-            .items_center()
-            .h(px(theme::header_h()))
-            .px_2()
-            .bg(c.header())
-            .border_b_1()
-            .border_color(c.border)
-            .child(self.header_cell(panel_index, "Имя", None, Some(SortKey::Name), &c, cx))
-            .child(self.header_cell(
-                panel_index,
-                "Размер",
-                Some(theme::COL_SIZE),
-                Some(SortKey::Size),
-                &c,
-                cx,
-            ))
-            .child(self.header_cell(
-                panel_index,
+        let panel = self.panel(panel_index);
+        let (sort_key, sort_asc) = (panel.sort_key, panel.sort_asc);
+        // Ячейки и полоса шапки — китовые (`list::header_*`): клик сортирует
+        // по колонке, активная показывает направление, `None` без данных —
+        // только вид, иначе живая кнопка сортировала бы «в никуда».
+        let mut cell = |label: &'static str,
+                        width: Option<f32>,
+                        key: Option<SortKey>|
+         -> AnyElement {
+            // id по метке, а не по SortKey: «Размер», «Папок» и «Файлов»
+            // сортируют по одному ключу, но id элементов должны быть разными.
+            let id = format!("head-{label}-{panel_index}");
+            match key {
+                Some(key) => {
+                    let direction = (sort_key == key).then(|| {
+                        if sort_asc {
+                            gpui_kit_theme::list::SortDirection::Ascending
+                        } else {
+                            gpui_kit_theme::list::SortDirection::Descending
+                        }
+                    });
+                    gpui_kit_theme::list::header_cell_sortable(
+                        &mut *cx,
+                        &c.palette,
+                        id,
+                        label,
+                        width.map(px),
+                        direction,
+                        move |this, window, cx| {
+                            this.activate_panel(panel_index);
+                            let sort_cursor = this.panel_mut(panel_index).toggle_sort(key);
+                            if let Some(index) = sort_cursor {
+                                this.scroll_panel_to_entry(panel_index, index);
+                            }
+                            this.sync_title(window);
+                            cx.notify();
+                        },
+                    )
+                    .into_any_element()
+                }
+                None => {
+                    gpui_kit_theme::list::header_cell(&c.palette, id, label, width.map(px), None)
+                        .into_any_element()
+                }
+            }
+        };
+        let mut cells: Vec<AnyElement> = vec![
+            cell("Имя", None, Some(SortKey::Name)),
+            cell("Размер", Some(theme::COL_SIZE), Some(SortKey::Size)),
+            cell(
                 "Изменён",
                 Some(theme::COL_MODIFIED),
                 Some(SortKey::Modified),
-                &c,
-                cx,
-            ));
+            ),
+        ];
         if columns.created {
-            row = row.child(self.header_cell(
-                panel_index,
+            cells.push(cell(
                 "Создан",
                 Some(theme::COL_CREATED),
                 (!self.panel(panel_index).is_archive).then_some(SortKey::Created),
-                &c,
-                cx,
             ));
         }
         if columns.comment {
-            // Данных для этих колонок пока нет. Кликабельный заголовок,
-            // который ничего не сортирует, — обманка; оставляем только вид.
-            row = row.child(self.header_cell(
-                panel_index,
-                "Комментарий",
-                Some(theme::COL_COMMENT),
-                None,
-                &c,
-                cx,
-            ));
+            // Данных для этих колонок пока нет: только вид (см. выше).
+            cells.push(cell("Комментарий", Some(theme::COL_COMMENT), None));
         }
         if columns.dirs {
-            row = row.child(self.header_cell(
-                panel_index,
-                "Папок",
-                Some(theme::COL_DIRS),
-                None,
-                &c,
-                cx,
-            ));
+            cells.push(cell("Папок", Some(theme::COL_DIRS), None));
         }
         if columns.files {
-            row = row.child(self.header_cell(
-                panel_index,
-                "Файлов",
-                Some(theme::COL_FILES),
-                None,
-                &c,
-                cx,
-            ));
+            cells.push(cell("Файлов", Some(theme::COL_FILES), None));
         }
-        row
-            // Заглушка под полосу прокрутки: без неё шапка шире строк и колонки разъезжаются.
-            .child(
-                div()
-                    .w(px(theme::scrollbar_w()))
-                    .h_full()
-                    .border_l_1()
-                    // Заглушка под скроллбар — граница в тинте приглушения:
-                    // она не должна читаться как настоящий разделитель.
-                    .border_color(gpui_kit_theme::tint(c.border, gpui_kit_theme::OPACITY_DIM)),
-            )
+        // Заглушка под полосу прокрутки: без неё шапка шире строк и колонки
+        // разъезжаются.
+        cells.push(gpui_kit_theme::list::scrollbar_spacer(&c.palette).into_any_element());
+        gpui_kit_theme::list::header_row(&c.palette, cells)
     }
 
     /// Один обработчик клика на строку: он живёт в замыкании элемента и не имеет
@@ -285,12 +239,12 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         self.activate_panel(panel_index);
-        window.focus(&self.focus, cx);
+        window.focus(&self.shell.focus, cx);
 
         // Переименование только что сохранилось по потере фокуса (этот же клик):
         // индекс строки относится к прежнему списку, выделение уже поставлено.
         // Клик в другой панели этим не гасим — там своё выделение.
-        if self.rename_finished.take() == Some(panel_index) {
+        if self.state.rename_finished.take() == Some(panel_index) {
             cx.notify();
             return;
         }
@@ -311,8 +265,8 @@ impl MainWindow {
             } else {
                 panel.select_only(index);
             }
-            panel.scroll_to_entry(index);
         }
+        self.scroll_panel_to_entry(panel_index, index);
 
         if click_count == 2 {
             self.open_selected(window, cx);
@@ -344,7 +298,7 @@ impl MainWindow {
         rename_input: Option<Entity<InputState>>,
         c: &Colors,
         weak: WeakEntity<MainWindow>,
-        cx: &App,
+        _cx: &App,
     ) -> impl IntoElement {
         let renaming = rename_input.is_some();
         let full_name = data.name.clone();
@@ -384,7 +338,9 @@ impl MainWindow {
 
         let mut row = h_flex()
             .id(("row", index * 2 + panel_index))
-            .tooltip(move |window, cx| Tooltip::new(full_name.clone()).build(window, cx))
+            .tooltip(move |window, cx| {
+                gpui_kit_theme::tooltip::tooltip(full_name.clone()).build(window, cx)
+            })
             .items_center()
             .w_full()
             .h(px(theme::row_h()))
@@ -443,7 +399,7 @@ impl MainWindow {
             Some(input) => div()
                 .flex_1()
                 .min_w(px(0.))
-                .child(control_input(cx, &input).w_full().appearance(false))
+                .child(gpui_kit_theme::field::frameless_input(&input))
                 .into_any_element(),
             None => div()
                 .whitespace_nowrap()
@@ -511,7 +467,7 @@ impl MainWindow {
                     } else {
                         let _ = weak_name.update(cx, |this, cx| {
                             this.activate_panel(panel_index);
-                            window.focus(&this.focus, cx);
+                            window.focus(&this.shell.focus, cx);
                         });
                     }
                     cx.stop_propagation();
@@ -562,7 +518,7 @@ impl MainWindow {
                     } else {
                         let _ = weak_archive.update(cx, |this, cx| {
                             this.activate_panel(panel_index);
-                            window.focus(&this.focus, cx);
+                            window.focus(&this.shell.focus, cx);
                         });
                     }
                     cx.stop_propagation();
@@ -694,15 +650,24 @@ impl MainWindow {
             };
 
         let weak = cx.entity().downgrade();
-        let icons = self.icons.clone();
+        let icons = self.shell.icons.clone();
         let columns = self.columns(panel_index);
-        let active = !self.two_panel || self.active_panel == panel_index;
+        let active = !self.state.two_panel || self.state.active_panel == panel_index;
         // Строка, которая сейчас правится: её отрисуем с полем ввода.
         let rename = self
+            .state
             .rename
             .as_ref()
             .filter(|edit| edit.panel == panel_index)
-            .map(|edit| (edit.index, edit.input.clone()));
+            .map(|edit| {
+                (
+                    edit.index,
+                    self.shell
+                        .rename_input
+                        .clone()
+                        .expect("rename has its input binding"),
+                )
+            });
 
         let list = uniform_list(
             ("file-list", panel_index),
@@ -785,7 +750,7 @@ impl MainWindow {
         .flex_1()
         .min_w(px(0.))
         .bg(c.bg)
-        .track_scroll(&panel.list_scroll)
+        .track_scroll(&self.shell.list_scrolls[panel_index])
         .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
             style.bg(Colors::new(cx).drop_zone())
         })
@@ -839,14 +804,23 @@ impl MainWindow {
             };
 
         let weak = cx.entity().downgrade();
-        let icons = self.icons.clone();
-        let active = !self.two_panel || self.active_panel == panel_index;
+        let icons = self.shell.icons.clone();
+        let active = !self.state.two_panel || self.state.active_panel == panel_index;
         // Строка, которая сейчас правится: её отрисуем с полем ввода.
         let rename = self
+            .state
             .rename
             .as_ref()
             .filter(|edit| edit.panel == panel_index)
-            .map(|edit| (edit.index, edit.input.clone()));
+            .map(|edit| {
+                (
+                    edit.index,
+                    self.shell
+                        .rename_input
+                        .clone()
+                        .expect("rename has its input binding"),
+                )
+            });
 
         let list = uniform_list(
             ("file-list", panel_index),
@@ -928,7 +902,7 @@ impl MainWindow {
         .flex_1()
         .min_w(px(0.))
         .bg(c.bg)
-        .track_scroll(&panel.list_scroll)
+        .track_scroll(&self.shell.list_scrolls[panel_index])
         .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
             style.bg(Colors::new(cx).drop_zone())
         })
@@ -948,7 +922,7 @@ impl MainWindow {
         let c = Colors::new(cx);
         let panel = self.panel(panel_index);
         let mode = panel.view_mode;
-        let columns = panel.grid_columns().max(1);
+        let columns = self.panel_columns(panel_index).max(1);
         let tile_h = theme::tile_height(mode);
         let entries = panel.entries.clone();
         let total = entries.len();
@@ -989,14 +963,23 @@ impl MainWindow {
             };
 
         let weak = cx.entity().downgrade();
-        let icons = self.icons.clone();
-        let active = !self.two_panel || self.active_panel == panel_index;
+        let icons = self.shell.icons.clone();
+        let active = !self.state.two_panel || self.state.active_panel == panel_index;
         // Клетка, которая правится, получает поле ввода вместо подписи.
         let rename = self
+            .state
             .rename
             .as_ref()
             .filter(|edit| edit.panel == panel_index)
-            .map(|edit| (edit.index, edit.input.clone()));
+            .map(|edit| {
+                (
+                    edit.index,
+                    self.shell
+                        .rename_input
+                        .clone()
+                        .expect("rename has its input binding"),
+                )
+            });
 
         let list = uniform_list(
             ("file-list", panel_index),
@@ -1085,7 +1068,7 @@ impl MainWindow {
         .flex_1()
         .min_w(px(0.))
         .bg(c.bg)
-        .track_scroll(&panel.list_scroll)
+        .track_scroll(&self.shell.list_scrolls[panel_index])
         .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
             style.bg(Colors::new(cx).drop_zone())
         })
@@ -1106,13 +1089,11 @@ impl MainWindow {
         list: impl IntoElement,
     ) -> AnyElement {
         let c = Colors::new(cx);
-        let scroll = self.panel(panel_index).list_scroll.clone();
-        // Контекстное меню строится китом; ему передаём снимок состояния и
-        // `WeakEntity`, как верхнему меню. В момент открытия состояние
-        // перечитываем: ПКМ успевает поставить выделение.
+        let scroll = self.shell.list_scrolls[panel_index].clone();
+        // Снимок состояния для пунктов контекстного меню (кит строит их на
+        // рендере; ПКМ ставит выделение и уведомляет до открытия меню).
         let menu_state = self.menu_state();
-        let menu_weak = cx.entity().downgrade();
-        let renaming = self.rename.is_some();
+        let renaming = self.state.rename.is_some();
         let container = div()
             .id(("list-container", panel_index))
             .drag_over::<DragFiles>(|style, _, _, cx| style.bg(Colors::new(cx).drop_zone()))
@@ -1126,23 +1107,32 @@ impl MainWindow {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     let panel = this.panel(panel_index);
+                    let scroll = &this.shell.list_scrolls[panel_index];
                     // Клик по полю правки не должен уводить фокус из него:
                     // иначе постановка курсора сразу сохраняла бы имя. В сетке
                     // объект под курсором ищется по двум осям.
-                    let on_rename_row = !panel.below_rows(event.position.y)
-                        && this.rename.as_ref().is_some_and(|edit| {
+                    let on_rename_row = !panel_below_rows(panel, scroll, event.position.y)
+                        && this.state.rename.as_ref().is_some_and(|edit| {
                             edit.panel == panel_index
-                                && panel.entry_at(event.position) == Some(edit.index)
+                                && panel_entry_at(panel, scroll, event.position) == Some(edit.index)
                         });
                     if !on_rename_row {
                         this.activate_panel(panel_index);
                         this.sync_title(window);
-                        window.focus(&this.focus, cx);
+                        window.focus(&this.shell.focus, cx);
                         // Рамку заводим с любого места списка. Нажатие прямо
                         // на файл/папку (значок и имя) сюда не доходит: там
                         // начинается перетаскивание объекта.
-                        this.panel_mut(panel_index)
-                            .rubber_start(event.position, event.modifiers.control);
+                        let scroll_handle = this.shell.list_scrolls[panel_index].clone();
+                        let mut band = this.shell.rubbers[panel_index].take();
+                        panel_rubber_start(
+                            this.panel_mut(panel_index),
+                            &mut band,
+                            &scroll_handle,
+                            event.position,
+                            event.modifiers.control,
+                        );
+                        this.shell.rubbers[panel_index] = band;
                     }
                     cx.notify();
                 }),
@@ -1153,7 +1143,7 @@ impl MainWindow {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if this.rename.is_some() {
+                    if this.state.rename.is_some() {
                         return;
                     }
                     this.activate_panel(panel_index);
@@ -1161,8 +1151,9 @@ impl MainWindow {
                     // индекс, и без проверки меню открылось бы на «последнем файле».
                     let index = {
                         let panel = this.panel(panel_index);
-                        (!panel.below_rows(event.position.y))
-                            .then(|| panel.entry_at(event.position))
+                        let scroll = &this.shell.list_scrolls[panel_index];
+                        (!panel_below_rows(panel, scroll, event.position.y))
+                            .then(|| panel_entry_at(panel, scroll, event.position))
                             .flatten()
                     };
                     {
@@ -1181,15 +1172,25 @@ impl MainWindow {
                         }
                     }
                     this.sync_title(window);
-                    window.focus(&this.focus, cx);
+                    window.focus(&this.shell.focus, cx);
                     cx.notify();
                 }),
             )
             .on_mouse_move(
                 cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
-                    let panel = this.panel_mut(panel_index);
-                    if panel.rubber.is_some() && event.dragging() {
-                        panel.rubber_update(event.position);
+                    let scroll_handle = this.shell.list_scrolls[panel_index].clone();
+                    let mut band = this.shell.rubbers[panel_index].take();
+                    let dragging_band = band.is_some() && event.dragging();
+                    if dragging_band {
+                        panel_rubber_update(
+                            this.panel_mut(panel_index),
+                            &mut band,
+                            &scroll_handle,
+                            event.position,
+                        );
+                    }
+                    this.shell.rubbers[panel_index] = band;
+                    if dragging_band {
                         cx.notify();
                     }
                 }),
@@ -1200,12 +1201,10 @@ impl MainWindow {
                     // Нажатие было на пустом месте — щелчок без протяжки
                     // снимает выделение. Если начали на строке, клик обработает
                     // сама строка, и выделение трогать нельзя.
+                    let mut band = this.shell.rubbers[panel_index].take();
+                    let on_empty = band.as_ref().is_some_and(|band| band.started_on_empty);
                     let panel = this.panel_mut(panel_index);
-                    let on_empty = panel
-                        .rubber
-                        .as_ref()
-                        .is_some_and(|band| band.started_on_empty);
-                    let dragged = panel.rubber_finish();
+                    let dragged = panel_rubber_finish(panel, &mut band);
                     if on_empty && !dragged {
                         panel.clear_selection();
                     }
@@ -1216,7 +1215,8 @@ impl MainWindow {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(move |this, _event, _window, cx| {
-                    this.panel_mut(panel_index).rubber_finish();
+                    let mut band = this.shell.rubbers[panel_index].take();
+                    let _ = panel_rubber_finish(this.panel_mut(panel_index), &mut band);
                     cx.notify();
                 }),
             )
@@ -1299,39 +1299,21 @@ impl MainWindow {
                             .right_0()
                             .bottom_0()
                             .w(px(theme::scrollbar_w()))
-                            .child(
-                                Scrollbar::vertical(&scroll)
-                                    .mode(ScrollbarMode::Always)
-                                    .styles(|styles| {
-                                        styles.track(|track| track.bg(c.bg.opacity(0.))).thumb(
-                                            |thumb| {
-                                                thumb.bg(gpui_kit_theme::tint(
-                                                    c.muted,
-                                                    gpui_kit_theme::OPACITY_DIM,
-                                                ))
-                                            },
-                                        )
-                                    }),
-                            ),
+                            .child(gpui_kit_theme::scrollbar::vertical_scrollbar(
+                                &c.palette, &scroll,
+                            )),
                     ),
             );
 
         // Во время правки имени ПКМ не открываем: меню увело бы фокус из поля.
+        // Пункты кита строятся на рендере: обработчик ПКМ выше ставит
+        // выделение и уведомляет, поэтому к следующему кадру снимок свежий.
         if renaming {
             container.into_any_element()
         } else {
-            container
-                .context_menu(move |menu, window, cx| {
-                    let (state, entries) = menu_weak
-                        .read_with(cx, |this, _| {
-                            let state = this.menu_state();
-                            let entries = this.context_menu(&state);
-                            (state, entries)
-                        })
-                        .unwrap_or((menu_state, &CONTEXT_FILE_MENU));
-                    push_entries(menu, entries, window, cx, &menu_weak, state)
-                })
-                .into_any_element()
+            let entries = self.context_menu(&menu_state);
+            let items = menu_items(entries, menu_state);
+            gpui_kit_theme::menu::context_menu(cx, container, items).into_any_element()
         }
     }
 
@@ -1347,7 +1329,7 @@ impl MainWindow {
         rename_input: Option<Entity<InputState>>,
         c: &Colors,
         weak: WeakEntity<MainWindow>,
-        cx: &App,
+        _cx: &App,
     ) -> impl IntoElement {
         let renaming = rename_input.is_some();
         let full_name = data.name.clone();
@@ -1372,7 +1354,7 @@ impl MainWindow {
             Some(input) => div()
                 .flex_1()
                 .min_w(px(0.))
-                .child(control_input(cx, &input).w_full().appearance(false))
+                .child(gpui_kit_theme::field::frameless_input(&input))
                 .into_any_element(),
             None => div()
                 .whitespace_nowrap()
@@ -1384,7 +1366,9 @@ impl MainWindow {
 
         let mut row = h_flex()
             .id(("plain-row", index * 2 + panel_index))
-            .tooltip(move |window, cx| Tooltip::new(full_name.clone()).build(window, cx))
+            .tooltip(move |window, cx| {
+                gpui_kit_theme::tooltip::tooltip(full_name.clone()).build(window, cx)
+            })
             .items_center()
             .w_full()
             .h(px(theme::row_h()))
@@ -1509,7 +1493,7 @@ impl MainWindow {
         rename_input: Option<Entity<InputState>>,
         c: &Colors,
         weak: WeakEntity<MainWindow>,
-        cx: &App,
+        _cx: &App,
     ) -> AnyElement {
         let renaming = rename_input.is_some();
         let full_name = data.name.clone();
@@ -1539,7 +1523,7 @@ impl MainWindow {
         let name_part = match rename_input {
             Some(input) => div()
                 .w(px(width - 8.))
-                .child(control_input(cx, &input).w_full().appearance(false))
+                .child(gpui_kit_theme::field::frameless_input(&input))
                 .into_any_element(),
             None => div()
                 .max_w(px(width - 8.))
@@ -1554,7 +1538,9 @@ impl MainWindow {
 
         let mut tile = div()
             .id(("tile", index * 2 + panel_index))
-            .tooltip(move |window, cx| Tooltip::new(full_name.clone()).build(window, cx))
+            .tooltip(move |window, cx| {
+                gpui_kit_theme::tooltip::tooltip(full_name.clone()).build(window, cx)
+            })
             .w(px(width))
             .h(px(theme::tile_height(mode)))
             .flex()
@@ -1657,7 +1643,7 @@ impl MainWindow {
                     } else {
                         let _ = weak_press.update(cx, |this, cx| {
                             this.activate_panel(panel_index);
-                            window.focus(&this.focus, cx);
+                            window.focus(&this.shell.focus, cx);
                         });
                     }
                     cx.stop_propagation();
@@ -1713,7 +1699,7 @@ impl MainWindow {
                     } else {
                         let _ = weak_press.update(cx, |this, cx| {
                             this.activate_panel(panel_index);
-                            window.focus(&this.focus, cx);
+                            window.focus(&this.shell.focus, cx);
                         });
                     }
                     cx.stop_propagation();

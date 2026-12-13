@@ -1,4 +1,20 @@
-use crate::prelude::*;
+use crate::archive::{CreateBindings, CreateSelect};
+use crate::biz::dialogs::Modal;
+use crate::biz::dialogs::{
+    CreateDialog, create_control_state, create_volume_history, dictionary_size_label,
+};
+use crate::biz::ops::PickerTarget;
+use crate::biz::ops::display_path;
+use crate::theme::Colors;
+use crate::ui::{ControlSized, ModalParts, dialog_button, framed_input};
+use crate::window::MainWindow;
+use crate::{
+    Anchor, AppContext, ArchiveFormat, BlockSize, ButtonVariants, Context, CreatePathMode,
+    Disableable, EncryptionMethod, Entity, Focusable, IconName, InputState, IntoElement, Level,
+    Method, ParentElement, PathBuf, Styled, WeakEntity, Window, auto_options, div, h_flex, px,
+    v_flex,
+};
+use gpui_kit_theme::TextToken;
 
 /// Пустой селект диалога создания: варианты заполняет `refresh_create_selects`.
 pub(crate) fn new_create_select(
@@ -7,8 +23,7 @@ pub(crate) fn new_create_select(
     window: &mut Window,
     cx: &mut Context<MainWindow>,
 ) -> CreateSelect {
-    let selected = selected.map(IndexPath::new);
-    cx.new(|cx| SelectState::new(SearchableVec::new(values), selected, window, cx))
+    cx.new(|cx| gpui_kit_theme::select::SelectField::new(window, cx, values, selected))
 }
 
 fn set_create_select(
@@ -18,9 +33,8 @@ fn set_create_select(
     window: &mut Window,
     cx: &mut Context<MainWindow>,
 ) {
-    select.update(cx, |state, cx| {
-        state.set_items(SearchableVec::new(values), window, cx);
-        state.set_selected_index(selected.map(IndexPath::new), window, cx);
+    select.update(cx, |field, cx| {
+        field.set_items(window, cx, values, selected);
     });
 }
 
@@ -60,36 +74,6 @@ pub(crate) const UPDATE_MODES: [&str; 4] = [
 pub(crate) const MEMORY_OPTIONS: [&str; 11] = [
     "* 80%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%",
 ];
-
-/// Стандартные пресеты разбиения на тома из 7-Zip (SplitUtils.cpp).
-pub(crate) const STANDARD_VOLUME_PRESETS: [&str; 9] = [
-    "10M",
-    "100M",
-    "1000M",
-    "650M - CD",
-    "700M - CD",
-    "4092M - FAT",
-    "4480M - DVD",
-    "8128M - DVD DL",
-    "23040M - BD",
-];
-
-/// Путь без verbatim-префикса `\\?\`: в поле «Архив» он не нужен, а 7z
-/// прекрасно работает и с обычным путём.
-pub(crate) fn strip_verbatim_path(path: &Path) -> PathBuf {
-    let text = path.as_os_str().to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path.to_path_buf()
-    }
-}
-
-pub(crate) fn display_path(path: &Path) -> String {
-    strip_verbatim_path(path).display().to_string()
-}
 
 /// Выделение имени без расширения в полном пути — как при открытии диалога
 /// в 7-Zip. Отсчёт в байтах UTF-8: так его понимает `InputState`.
@@ -223,18 +207,6 @@ fn soon_row_w(
         .child(div().flex_1().min_w(px(0.)).child(field))
 }
 
-/// Как 7-Zip рисует размеры словаря: только KB и MB, без GB. Поэтому
-/// 1024 MB так и остаётся «1024 MB», а не превращается в «1 GB».
-pub(crate) fn dictionary_size_label(bytes: u64) -> String {
-    if bytes.is_multiple_of(1 << 20) {
-        format!("{} MB", bytes >> 20)
-    } else if bytes.is_multiple_of(1 << 10) {
-        format!("{} KB", bytes >> 10)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
 /// Размер сплошного блока: GB, если делится нацело, иначе MB.
 pub(crate) fn block_size_label(bytes: u64) -> String {
     if bytes.is_multiple_of(1 << 30) {
@@ -358,6 +330,7 @@ fn thread_options(
 /// уровня, метода и словаря, явный выбор пользователя сохраняется.
 pub(crate) fn refresh_create_selects(
     dialog: &mut CreateDialog,
+    bindings: &CreateBindings,
     window: &mut Window,
     cx: &mut Context<MainWindow>,
 ) {
@@ -367,7 +340,7 @@ pub(crate) fn refresh_create_selects(
     let dictionary = dialog.dictionary;
 
     set_create_select(
-        &dialog.format_select,
+        &bindings.format_select,
         CREATE_FORMATS
             .iter()
             .map(|format| format.id().to_string())
@@ -378,7 +351,7 @@ pub(crate) fn refresh_create_selects(
     );
 
     set_create_select(
-        &dialog.update_select,
+        &bindings.update_select,
         UPDATE_MODES.iter().map(|s| s.to_string()).collect(),
         Some(0),
         window,
@@ -390,7 +363,7 @@ pub(crate) fn refresh_create_selects(
         .position(|item| *item == level)
         .unwrap_or(3);
     set_create_select(
-        &dialog.level_select,
+        &bindings.level_select,
         CREATE_LEVELS
             .iter()
             .map(|value| value.option_label())
@@ -406,7 +379,7 @@ pub(crate) fn refresh_create_selects(
         .map(|index| index + 1)
         .unwrap_or(0);
     set_create_select(
-        &dialog.method_select,
+        &bindings.method_select,
         methods,
         Some(method_index),
         window,
@@ -432,7 +405,7 @@ pub(crate) fn refresh_create_selects(
         dialog.dictionary = None;
     }
     set_create_select(
-        &dialog.dictionary_select,
+        &bindings.dictionary_select,
         dictionaries,
         Some(if dialog.dictionary.is_some() {
             dict_index
@@ -462,7 +435,7 @@ pub(crate) fn refresh_create_selects(
         dialog.order = None;
     }
     set_create_select(
-        &dialog.order_select,
+        &bindings.order_select,
         orders,
         Some(if dialog.order.is_some() {
             order_index
@@ -487,7 +460,13 @@ pub(crate) fn refresh_create_selects(
     if !matches!(dialog.block_size, BlockSize::Auto) && block_index == 0 {
         dialog.block_size = BlockSize::Auto;
     }
-    set_create_select(&dialog.block_select, blocks, Some(block_index), window, cx);
+    set_create_select(
+        &bindings.block_select,
+        blocks,
+        Some(block_index),
+        window,
+        cx,
+    );
 
     let threads = thread_options(format, level, method, dictionary);
     let thread_index = dialog
@@ -503,7 +482,7 @@ pub(crate) fn refresh_create_selects(
         dialog.threads = None;
     }
     set_create_select(
-        &dialog.threads_select,
+        &bindings.threads_select,
         threads,
         Some(if dialog.threads.is_some() {
             thread_index
@@ -515,7 +494,7 @@ pub(crate) fn refresh_create_selects(
     );
 
     set_create_select(
-        &dialog.memory_select,
+        &bindings.memory_select,
         MEMORY_OPTIONS.iter().map(|s| s.to_string()).collect(),
         Some(0),
         window,
@@ -523,7 +502,7 @@ pub(crate) fn refresh_create_selects(
     );
 
     set_create_select(
-        &dialog.paths_select,
+        &bindings.paths_select,
         [CreatePathMode::Relative, CreatePathMode::Full]
             .into_iter()
             .map(|mode| mode.label_ru().to_string())
@@ -542,7 +521,7 @@ pub(crate) fn refresh_create_selects(
     };
     dialog.encryption = encryption;
     set_create_select(
-        &dialog.encryption_select,
+        &bindings.encryption_select,
         encryption_options(format),
         Some(encryption_index(format, encryption)),
         window,
@@ -554,6 +533,7 @@ pub(crate) fn refresh_create_selects(
 /// сбрасываются в «Авто», как в диалоге 7-Zip.
 pub(crate) fn apply_create_format(
     dialog: &mut CreateDialog,
+    bindings: &CreateBindings,
     format: ArchiveFormat,
     window: &mut Window,
     cx: &mut Context<MainWindow>,
@@ -563,9 +543,9 @@ pub(crate) fn apply_create_format(
     }
     let previous_format = dialog.format;
     dialog.format = format;
-    let current = dialog.archive.read(cx).value().to_string();
+    let current = bindings.archive.read(cx).value().to_string();
     let renamed = archive_name_with_extension(&current, format.extension());
-    dialog.archive.update(cx, |state, cx| {
+    bindings.archive.update(cx, |state, cx| {
         state.set_value(renamed, window, cx);
     });
 
@@ -592,20 +572,21 @@ pub(crate) fn apply_create_format(
         dialog.encrypt_names = false;
     }
     if !format.supports_encryption() {
-        dialog.password.update(cx, |state, cx| {
+        bindings.password.update(cx, |state, cx| {
             state.set_value("", window, cx);
         });
-        dialog.repeat.update(cx, |state, cx| {
+        bindings.repeat.update(cx, |state, cx| {
             state.set_value("", window, cx);
         });
         dialog.encrypt_names = false;
         dialog.show_password = false;
     }
-    refresh_create_selects(dialog, window, cx);
+    refresh_create_selects(dialog, bindings, window, cx);
 }
 
 pub(crate) fn apply_create_level(
     dialog: &mut CreateDialog,
+    bindings: &CreateBindings,
     level: Level,
     window: &mut Window,
     cx: &mut Context<MainWindow>,
@@ -617,57 +598,62 @@ pub(crate) fn apply_create_level(
         dialog.order = None;
         dialog.block_size = BlockSize::Auto;
     }
-    refresh_create_selects(dialog, window, cx);
+    refresh_create_selects(dialog, bindings, window, cx);
 }
 
 pub(crate) fn apply_create_method(
     dialog: &mut CreateDialog,
+    bindings: &CreateBindings,
     index: usize,
     window: &mut Window,
     cx: &mut Context<MainWindow>,
 ) {
     dialog.method = method_by_index(dialog.format, index);
-    refresh_create_selects(dialog, window, cx);
+    refresh_create_selects(dialog, bindings, window, cx);
 }
 
 pub(crate) fn apply_create_dictionary(
     dialog: &mut CreateDialog,
+    bindings: &CreateBindings,
     index: usize,
     window: &mut Window,
     cx: &mut Context<MainWindow>,
 ) {
     dialog.dictionary = dictionary_by_index(dialog.format, dialog.method, index);
-    refresh_create_selects(dialog, window, cx);
+    refresh_create_selects(dialog, bindings, window, cx);
 }
 
 pub(crate) fn apply_create_order(
     dialog: &mut CreateDialog,
+    bindings: &CreateBindings,
     index: usize,
     window: &mut Window,
     cx: &mut Context<MainWindow>,
 ) {
     dialog.order = order_by_index(dialog.format, dialog.method, index);
-    refresh_create_selects(dialog, window, cx);
+    refresh_create_selects(dialog, bindings, window, cx);
 }
 
 pub(crate) fn apply_create_block(
     dialog: &mut CreateDialog,
+    bindings: &CreateBindings,
     index: usize,
     window: &mut Window,
     cx: &mut Context<MainWindow>,
 ) {
     dialog.block_size = block_by_index(dialog.format, index);
-    refresh_create_selects(dialog, window, cx);
+    refresh_create_selects(dialog, bindings, window, cx);
 }
 
 pub(crate) fn apply_create_threads(
     dialog: &mut CreateDialog,
+    bindings: &CreateBindings,
     index: usize,
     window: &mut Window,
     cx: &mut Context<MainWindow>,
 ) {
     dialog.threads = threads_by_index(dialog.format, dialog.method, index);
-    refresh_create_selects(dialog, window, cx);
+    refresh_create_selects(dialog, bindings, window, cx);
 }
 
 pub(crate) fn apply_create_paths(
@@ -790,8 +776,9 @@ pub(crate) enum HistoryTarget {
 /// Редактируемое поле с историей — «комбо» в терминах 7-Zip.
 ///
 /// В ките есть `Select` (только выбор из списка) и `Combobox` (тоже без
-/// свободного ввода), поэтому здесь Input + стрелка с `Popover`: текст
-/// правится руками, а история только подсказывает недавние значения.
+/// свободного ввода), поэтому здесь Input + стрелка с китовым попапом
+/// (`menu::anchored_popup` на каноничной поверхности): текст правится
+/// руками, а история только подсказывает недавние значения.
 #[allow(clippy::too_many_arguments)]
 fn combo_field(
     id: &'static str,
@@ -802,86 +789,65 @@ fn combo_field(
     c: &Colors,
     weak: WeakEntity<MainWindow>,
     window: &Window,
-    cx: &App,
+    cx: &mut Context<MainWindow>,
 ) -> impl IntoElement {
-    let popover = {
-        let weak_open = weak.clone();
-        let weak_content = weak.clone();
-        let history_c = history.clone();
-        let id_c = id;
-        Popover::new((id, 0u32))
-            .anchor(Anchor::TopRight)
-            .offset(px(1.))
-            .open(open)
-            .flex_none()
-            .trigger(
-                gpui_kit_theme::controls::compact_icon_button((id, 1u32), IconName::ChevronDown)
-                    .tooltip("Недавние значения")
-                    .ghost()
-                    .control_size()
-                    .tab_stop(false),
-            )
-            .on_open_change(move |open, _window, cx| {
-                let open = *open;
-                let weak = weak_open.clone();
-                let _ = weak.update(cx, |this, cx| {
-                    this.set_create_dropdown(target, open, cx);
-                });
-            })
-            .content(move |_state, _window, cx| {
-                let c = Colors::new(cx);
-                let mut list = v_flex().p_1().gap(gpui_kit_theme::GAP_XXS);
-                if history_c.is_empty() {
-                    list = list.child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_body()
-                            .text_color(c.muted)
-                            .child("Пока пусто"),
-                    );
-                }
-                for (index, value) in history_c.iter().enumerate() {
-                    let label = value.clone();
-                    let value = value.clone();
-                    let weak = weak_content.clone();
-                    list = list.child(
-                        div()
-                            .id((id_c, index as u64))
-                            .w_full()
-                            .cursor_pointer()
-                            .rounded(px(gpui_kit_theme::RADIUS_CONTROL))
-                            .px_2()
-                            .py_1()
-                            .text_body()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .hover(move |this| this.bg(c.hover()))
-                            .on_click(move |_event, window, cx| {
-                                let value = value.clone();
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.pick_create_history(target, value, window, cx);
-                                });
-                                cx.stop_propagation();
-                            })
-                            .child(label),
-                    );
-                }
-                div()
-                    .w(px(380.))
-                    .max_h(px(240.))
-                    .overflow_hidden()
-                    .bg(c.palette.panel)
-                    .border_1()
-                    .border_color(c.border)
-                    .rounded(px(gpui_kit_theme::RADIUS_SURFACE))
-                    .child(list)
-                    .into_any_element()
-            })
-    };
+    let weak_content = weak.clone();
+    let history_c = history.clone();
+    let id_c = id;
+    let popover = gpui_kit_theme::menu::anchored_popup(
+        cx,
+        (id, 0u32),
+        gpui_kit_theme::button::compact_icon_button((id, 1u32), IconName::ChevronDown)
+            .tooltip("Недавние значения")
+            .ghost()
+            .control_size()
+            .tab_stop(false),
+        open,
+        Anchor::TopRight,
+        px(1.),
+        move |open, this, _window, cx| {
+            this.set_create_dropdown(target, open, cx);
+        },
+        move |_window, cx| {
+            let palette = gpui_kit_theme::active_palette(cx);
+            // Без лимита высоты и скролла: выпадашка растёт под список истории.
+            let mut list = gpui_kit_theme::menu::popup_surface(&palette)
+                .w(px(380.))
+                .gap(gpui_kit_theme::GAP_XXS);
+            if history_c.is_empty() {
+                list = list.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_body()
+                        .text_color(palette.text_muted)
+                        .child("Пока пусто"),
+                );
+            }
+            for (index, value) in history_c.iter().enumerate() {
+                let label = value.clone();
+                let value = value.clone();
+                let weak = weak_content.clone();
+                list = list.child(gpui_kit_theme::menu::popup_row_button(
+                    (id_c, index as u64),
+                    &palette,
+                    label,
+                    move |_event, window, cx| {
+                        let value = value.clone();
+                        let _ = weak.update(cx, |this, cx| {
+                            this.pick_create_history(target, value, window, cx);
+                        });
+                        cx.stop_propagation();
+                    },
+                ));
+            }
+            list.into_any_element()
+        },
+    )
+    .flex_none();
 
     let focused = input.read(cx).focus_handle(cx).is_focused(window);
-    gpui_kit_theme::controls::field_frame(
+    gpui_kit_theme::field::field_frame(
         &c.palette,
         focused,
         false,
@@ -891,7 +857,7 @@ fn combo_field(
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .child(gpui_kit_theme::controls::frameless_input(input)),
+                    .child(gpui_kit_theme::field::frameless_input(input)),
             )
             .child(popover),
     )
@@ -905,7 +871,7 @@ impl MainWindow {
         open: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Modal::Create(dialog)) = &mut self.modal {
+        if let Some(Modal::Create(dialog)) = &mut self.state.modal {
             match target {
                 HistoryTarget::Archive => dialog.archive_dropdown = open,
                 HistoryTarget::Volume => dialog.volume_dropdown = open,
@@ -922,18 +888,22 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Modal::Create(dialog)) = &mut self.modal {
+        if let Some(Modal::Create(dialog)) = &mut self.state.modal {
             match target {
                 HistoryTarget::Archive => {
-                    dialog
-                        .archive
-                        .update(cx, |state, cx| state.set_value(value, window, cx));
+                    if let Some(bindings) = &self.shell.create_bindings {
+                        bindings
+                            .archive
+                            .update(cx, |state, cx| state.set_value(value, window, cx));
+                    }
                     dialog.archive_dropdown = false;
                 }
                 HistoryTarget::Volume => {
-                    dialog
-                        .volume
-                        .update(cx, |state, cx| state.set_value(value, window, cx));
+                    if let Some(bindings) = &self.shell.create_bindings {
+                        bindings
+                            .volume
+                            .update(cx, |state, cx| state.set_value(value, window, cx));
+                    }
                     dialog.volume_dropdown = false;
                 }
             }
@@ -943,10 +913,19 @@ impl MainWindow {
 }
 
 impl MainWindow {
-    pub(crate) fn dialog_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Modal::Create(dialog)) = &self.modal else {
-            return div().into_any_element();
+    pub(crate) fn dialog_parts(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ModalParts> {
+        let Some(Modal::Create(dialog)) = &self.state.modal else {
+            return None;
         };
+        let bindings = self
+            .shell
+            .create_bindings
+            .as_ref()
+            .expect("open create dialog has its bindings");
 
         let mut c = Colors::new(cx);
         c.window_active = window.is_window_active();
@@ -954,68 +933,47 @@ impl MainWindow {
         let show_password = dialog.show_password;
         let compress_open = dialog.compress_open;
         let delete_after = dialog.delete_after;
-        let format = dialog.format;
-        let level = dialog.level;
-        let method = dialog.method.or_else(|| format.default_method());
-        let method_for_controls = (level != Level::STORE).then_some(method).flatten();
-        let auto = auto_options(format, level, dialog.method, dialog.dictionary, cpus());
-        let dictionary_enabled =
-            format.supports_dictionary() && method_for_controls.is_some_and(Method::has_dictionary);
-        let order_enabled =
-            format.supports_dictionary() && method_for_controls.is_some_and(Method::has_order);
-        let block_enabled = format.supports_solid() && level != Level::STORE;
-        let threads_enabled = format.supports_threads();
-        let level_enabled = format.supports_levels();
-        let encryption_enabled = format.supports_encryption();
-        // tar/wim не умеют ни методы LZMA-семейства, ни потоки — их настройки
-        // стоят погашенными, как и в диалоге 7-Zip.
-        let method_enabled = level_enabled && level != Level::STORE && !format.methods().is_empty();
-        let password_empty = dialog.password.read(cx).value().is_empty();
-        let encrypt_names_enabled = format.supports_encrypt_names() && !password_empty;
-        let encryption_select_enabled = encryption_enabled && !password_empty;
-        let decompress_memory = dialog
-            .dictionary
-            .or(auto.dictionary)
-            .map(|dictionary| dictionary + (2 << 20))
-            .map(dictionary_size_label)
-            .unwrap_or_else(|| "258 MB".to_string());
+        let password_empty = bindings.password.read(cx).value().is_empty();
+        let controls = create_control_state(dialog, password_empty, cpus());
+        let dictionary_enabled = controls.dictionary_enabled;
+        let order_enabled = controls.order_enabled;
+        let block_enabled = controls.block_enabled;
+        let threads_enabled = controls.threads_enabled;
+        let level_enabled = controls.level_enabled;
+        let method_enabled = controls.method_enabled;
+        let encryption_enabled = controls.encryption_enabled;
+        let encrypt_names_enabled = controls.encrypt_names_enabled;
+        let encryption_select_enabled = controls.encryption_select_enabled;
+        let decompress_memory = controls.decompress_memory;
+        let compress_memory_info = controls.compress_memory_info;
         let hardware_threads = cpus();
-        let archive_history = self.create_history.archives.clone();
+        let archive_history = self.state.create_history.archives.clone();
+        let volume_history = create_volume_history(&self.state.create_history);
 
-        let mut volume_history = Vec::new();
-        for preset in STANDARD_VOLUME_PRESETS {
-            volume_history.push(preset.to_string());
+        // Доступность селектов живёт в их entity: ставим до построения
+        // элементов, пока `cx` ещё не занят замыканием `input` ниже.
+        for (select, disabled) in [
+            (&bindings.format_select, false),
+            (&bindings.level_select, !level_enabled),
+            (&bindings.method_select, !method_enabled),
+            (&bindings.dictionary_select, !dictionary_enabled),
+            (&bindings.order_select, !order_enabled),
+            (&bindings.block_select, !block_enabled),
+            (&bindings.threads_select, !threads_enabled),
+            (&bindings.memory_select, false),
+            (&bindings.update_select, false),
+            (&bindings.paths_select, false),
+            (&bindings.encryption_select, !encryption_select_enabled),
+        ] {
+            select.update(cx, |field, cx| field.set_disabled(cx, disabled));
         }
-        for item in &self.create_history.volumes {
-            if !volume_history.contains(item) {
-                volume_history.push(item.clone());
-            }
-        }
-
-        // Оценка памяти для упаковки: как в 7-Zip (требуемая / лимит / всего RAM)
-        let ram_total_bytes = 64 * 1024 * 1024 * 1024u64;
-        let ram_limit_bytes = ram_total_bytes * 80 / 100;
-        let dict_val = dialog.dictionary.or(auto.dictionary).unwrap_or(16 << 20);
-        let threads_val = dialog.threads.or(auto.threads).unwrap_or(1) as u64;
-        let compress_bytes = (dict_val * threads_val * 11 / 2).max(100 << 20);
-        let compress_memory_info = format!(
-            "{} / {} / {}",
-            human_size(compress_bytes),
-            human_size(ram_limit_bytes),
-            human_size(ram_total_bytes)
-        );
 
         let weak = cx.entity().downgrade();
 
-        let input =
-            |state: &Entity<InputState>, disabled| framed_input(cx, window, state, disabled);
-        let select = |state: &CreateSelect, disabled: bool| {
-            Select::new(state)
-                .control_size()
-                .text_body()
-                .w_full()
-                .disabled(disabled)
+        let input = |cx: &mut Context<MainWindow>, state: &Entity<InputState>, disabled| {
+            framed_input(cx, window, state, disabled)
         };
+        let select = |state: &CreateSelect| state.clone();
 
         // В 7-Zip: сверху над полем — папка архива, слева подпись «Архив:»,
         // в поле — имя файла архива, справа кнопка «…»
@@ -1050,7 +1008,7 @@ impl MainWindow {
                     .child(div().w(px(60.)).flex_none().text_body().child("Архив:"))
                     .child(div().flex_1().min_w(px(0.)).child(combo_field(
                         "dlg-create-archive",
-                        &dialog.archive,
+                        &bindings.archive,
                         archive_history,
                         dialog.archive_dropdown,
                         HistoryTarget::Archive,
@@ -1060,7 +1018,7 @@ impl MainWindow {
                         cx,
                     )))
                     .child(
-                        gpui_kit_theme::controls::text_button("dlg-archive-browse", "…")
+                        gpui_kit_theme::button::compact_button("dlg-archive-browse", "…")
                             .tooltip("Выбрать папку")
                             .tab_stop(false)
                             .on_click(cx.listener(|this, _event, window, cx| {
@@ -1076,42 +1034,42 @@ impl MainWindow {
             .gap_2()
             .child(create_row(
                 "Формат архива:",
-                select(&dialog.format_select, false),
+                select(&bindings.format_select),
                 &c,
             ))
             .child(option_row_w(
                 220.,
                 "Уровень сжатия:",
                 level_enabled,
-                select(&dialog.level_select, !level_enabled),
+                select(&bindings.level_select),
                 &c,
             ))
             .child(option_row_w(
                 220.,
                 "Метод сжатия:",
                 method_enabled,
-                select(&dialog.method_select, !method_enabled),
+                select(&bindings.method_select),
                 &c,
             ))
             .child(option_row_w(
                 220.,
                 "Размер словаря:",
                 dictionary_enabled,
-                select(&dialog.dictionary_select, !dictionary_enabled),
+                select(&bindings.dictionary_select),
                 &c,
             ))
             .child(option_row_w(
                 220.,
                 "Размер слова:",
                 order_enabled,
-                select(&dialog.order_select, !order_enabled),
+                select(&bindings.order_select),
                 &c,
             ))
             .child(option_row_w(
                 220.,
                 "Размер блока:",
                 block_enabled,
-                select(&dialog.block_select, !block_enabled),
+                select(&bindings.block_select),
                 &c,
             ))
             .child(option_row_w(
@@ -1121,7 +1079,7 @@ impl MainWindow {
                 h_flex()
                     .items_center()
                     .gap_1()
-                    .child(select(&dialog.threads_select, !threads_enabled))
+                    .child(select(&bindings.threads_select))
                     .child(
                         div()
                             .flex_none()
@@ -1138,7 +1096,7 @@ impl MainWindow {
                         220.,
                         "Объем памяти для упаковки:",
                         true,
-                        select(&dialog.memory_select, false),
+                        select(&bindings.memory_select),
                         &c,
                     ))
                     .child(
@@ -1175,7 +1133,7 @@ impl MainWindow {
                     )
                     .child(combo_field(
                         "dlg-create-volume",
-                        &dialog.volume,
+                        &bindings.volume,
                         volume_history,
                         dialog.volume_dropdown,
                         HistoryTarget::Volume,
@@ -1189,12 +1147,16 @@ impl MainWindow {
                 v_flex()
                     .gap_1()
                     .child(div().text_body().child("Параметры:"))
-                    .child(input(&dialog.params, false)),
+                    .child(input(cx, &bindings.params, false)),
             )
-            .child(h_flex().pt_1().child(gpui_kit_theme::controls::text_button(
-                "dlg-create-options-btn",
-                "Настройки",
-            )));
+            .child(
+                h_flex()
+                    .pt_1()
+                    .child(gpui_kit_theme::button::compact_button(
+                        "dlg-create-options-btn",
+                        "Настройки",
+                    )),
+            );
 
         let right = v_flex()
             .w(px(380.))
@@ -1204,58 +1166,66 @@ impl MainWindow {
                 120.,
                 "Режим изменения:",
                 true,
-                select(&dialog.update_select, false),
+                select(&bindings.update_select),
                 &c,
             ))
             .child(create_row_w(
                 120.,
                 "Пути к файлам:",
                 true,
-                select(&dialog.paths_select, false),
+                select(&bindings.paths_select),
                 &c,
             ))
             .child(
-                gpui_kit_theme::controls::section_card(&c.palette)
+                gpui_kit_theme::dialog::section_card(&c.palette)
                     .gap_2()
                     .child(div().text_body().text_color(c.muted).child("Опции"))
                     .child(
                         v_flex()
                             .gap_2()
                             .child(
-                                Checkbox::new("dlg-sfx")
-                                    .control_size()
-                                    .label("Создать SFX-архив")
-                                    .tooltip("Модуль SFX не поставляется")
-                                    .disabled(true),
+                                gpui_kit_theme::choice::checkbox(
+                                    "dlg-sfx",
+                                    "Создать SFX-архив",
+                                    false,
+                                )
+                                .tooltip("Модуль SFX не поставляется")
+                                .disabled(true),
                             )
                             .child(
-                                Checkbox::new("dlg-compress-open")
-                                    .control_size()
-                                    .label("Сжимать открытые для записи файлы")
-                                    .checked(compress_open)
-                                    .on_change(cx.listener(|this, checked: &bool, _window, cx| {
-                                        if let Some(Modal::Create(dialog)) = &mut this.modal {
+                                gpui_kit_theme::choice::checkbox(
+                                    "dlg-compress-open",
+                                    "Сжимать открытые для записи файлы",
+                                    compress_open,
+                                )
+                                .on_change(cx.listener(
+                                    |this, checked: &bool, _window, cx| {
+                                        if let Some(Modal::Create(dialog)) = &mut this.state.modal {
                                             dialog.compress_open = *checked;
                                         }
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
-                                Checkbox::new("dlg-delete-after")
-                                    .control_size()
-                                    .label("Удалить файлы после сжатия")
-                                    .checked(delete_after)
-                                    .on_change(cx.listener(|this, checked: &bool, _window, cx| {
-                                        if let Some(Modal::Create(dialog)) = &mut this.modal {
+                                gpui_kit_theme::choice::checkbox(
+                                    "dlg-delete-after",
+                                    "Удалить файлы после сжатия",
+                                    delete_after,
+                                )
+                                .on_change(cx.listener(
+                                    |this, checked: &bool, _window, cx| {
+                                        if let Some(Modal::Create(dialog)) = &mut this.state.modal {
                                             dialog.delete_after = *checked;
                                         }
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )
             .child(
-                gpui_kit_theme::controls::section_card(&c.palette)
+                gpui_kit_theme::dialog::section_card(&c.palette)
                     .gap_2()
                     .child(div().text_body().text_color(c.muted).child("Шифрование"))
                     .child(
@@ -1265,58 +1235,66 @@ impl MainWindow {
                                 120.,
                                 "Введите пароль:",
                                 encryption_enabled,
-                                input(&dialog.password, !encryption_enabled),
+                                input(cx, &bindings.password, !encryption_enabled),
                                 &c,
                             ))
                             .child(option_row_w(
                                 120.,
                                 "Повторите пароль:",
                                 encryption_enabled,
-                                input(&dialog.repeat, !encryption_enabled),
+                                input(cx, &bindings.repeat, !encryption_enabled),
                                 &c,
                             ))
                             .child(
-                                Checkbox::new("dlg-show-pass")
-                                    .control_size()
-                                    .label("Показать пароль")
-                                    .disabled(!encryption_enabled)
-                                    .checked(show_password)
-                                    .on_change(cx.listener(|this, checked: &bool, window, cx| {
-                                        if let Some(Modal::Create(dialog)) = &mut this.modal {
+                                gpui_kit_theme::choice::checkbox(
+                                    "dlg-show-pass",
+                                    "Показать пароль",
+                                    show_password,
+                                )
+                                .disabled(!encryption_enabled)
+                                .on_change(cx.listener(
+                                    |this, checked: &bool, window, cx| {
+                                        if let Some(Modal::Create(dialog)) = &mut this.state.modal {
                                             dialog.show_password = *checked;
                                             // Маску переключаем у обоих полей:
                                             // пароль и повтор должны
                                             // выглядеть одинаково.
                                             let masked = !*checked;
-                                            dialog.password.update(cx, |state, cx| {
-                                                state.set_masked(masked, window, cx)
-                                            });
-                                            dialog.repeat.update(cx, |state, cx| {
-                                                state.set_masked(masked, window, cx)
-                                            });
+                                            if let Some(bindings) = &this.shell.create_bindings {
+                                                bindings.password.update(cx, |state, cx| {
+                                                    state.set_masked(masked, window, cx)
+                                                });
+                                                bindings.repeat.update(cx, |state, cx| {
+                                                    state.set_masked(masked, window, cx)
+                                                });
+                                            }
                                         }
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
                             .child(create_row_w(
                                 120.,
                                 "Метод шифрования:",
                                 encryption_select_enabled,
-                                select(&dialog.encryption_select, !encryption_select_enabled),
+                                select(&bindings.encryption_select),
                                 &c,
                             ))
                             .child(
-                                Checkbox::new("dlg-enc")
-                                    .control_size()
-                                    .label("Шифровать имена файлов")
-                                    .disabled(!encrypt_names_enabled)
-                                    .checked(encrypt_names)
-                                    .on_change(cx.listener(|this, checked: &bool, _window, cx| {
-                                        if let Some(Modal::Create(dialog)) = &mut this.modal {
+                                gpui_kit_theme::choice::checkbox(
+                                    "dlg-enc",
+                                    "Шифровать имена файлов",
+                                    encrypt_names,
+                                )
+                                .disabled(!encrypt_names_enabled)
+                                .on_change(cx.listener(
+                                    |this, checked: &bool, _window, cx| {
+                                        if let Some(Modal::Create(dialog)) = &mut this.state.modal {
                                             dialog.encrypt_names = *checked;
                                         }
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             );
@@ -1336,41 +1314,30 @@ impl MainWindow {
             }));
 
         let footer = gpui_kit_theme::dialog::footer(&c.palette)
-            .child(
-                dialog_button(cx, "dlg-create", "OK")
-                    .primary()
-                    .on_click(cx.listener(|this, _event, window, cx| {
-                        this.submit_create(cx);
-                        if this.modal.is_none() {
-                            window.focus(&this.focus, cx);
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                dialog_button(cx, "dlg-cancel", "Отмена").on_click(cx.listener(
-                    |this, _event, window, cx| {
-                        this.close_modal();
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    },
-                )),
-            )
+            .child(dialog_button("dlg-create", "OK").on_click(cx.listener(
+                |this, _event, window, cx| {
+                    this.submit_create(cx);
+                    if this.state.modal.is_none() {
+                        window.focus(&this.shell.focus, cx);
+                    }
+                    cx.notify();
+                },
+            )))
+            .child(dialog_button("dlg-cancel", "Отмена").on_click(cx.listener(
+                |this, _event, window, cx| {
+                    this.close_modal();
+                    window.focus(&this.shell.focus, cx);
+                    cx.notify();
+                },
+            )))
             .child(Self::soon_button(cx, "Помощь"));
 
-        dialog_layer(
-            &c,
-            dialog_card(
-                860.,
-                "Добавить к архиву",
-                self.dialog_close("create-x", cx),
-                body,
-                footer,
-                &c,
-                &self.modal_scroll,
-            ),
-        )
-        .into_any_element()
+        Some(ModalParts {
+            title: "Добавить к архиву".into(),
+            width: 860.,
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
+        })
     }
 }
 
@@ -1379,13 +1346,13 @@ mod tests {
     use super::{
         archive_name_with_extension, archive_stem_range, block_by_index, block_size_label,
         block_size_options_values, cpus, dictionary_by_index, dictionary_options_values,
-        dictionary_size_label, encryption_by_index, format_by_index, level_by_index,
-        method_by_index, order_by_index, order_options_values, path_mode_by_index, path_mode_index,
-        strip_verbatim_path, thread_options_values, threads_by_index,
+        encryption_by_index, format_by_index, level_by_index, method_by_index, order_by_index,
+        order_options_values, path_mode_by_index, path_mode_index, thread_options_values,
+        threads_by_index,
     };
-    use crate::prelude::{
-        ArchiveFormat, BlockSize, CreatePathMode, EncryptionMethod, Level, Method,
-    };
+    use crate::biz::dialogs::dictionary_size_label;
+    use crate::biz::ops::strip_verbatim_path;
+    use crate::{ArchiveFormat, BlockSize, CreatePathMode, EncryptionMethod, Level, Method};
     use std::path::{Path, PathBuf};
 
     #[test]

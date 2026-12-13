@@ -321,6 +321,205 @@ fn ui_uses_family_controls_and_no_loading_animations() {
     );
 }
 
+/// **Buttons, dialogs and choice controls come from the kit** (pilot
+/// surface 1, `gpui-kit-theme` ROADMAP step 7).
+///
+/// The old `gpui_kit_theme::controls` module is gone: buttons are built by
+/// `button::*`, choice by `choice::*`, dialog furniture by `dialog::*`.
+/// Constructing a framework `Checkbox`/`Radio`/`RadioGroup` directly, or
+/// writing a raw `#RRGGBB`/`rgb()` colour literal, bypasses both — colours
+/// live only in the family theme. Comment lines are prose, not breaches.
+#[test]
+fn buttons_choice_and_colors_come_from_the_kit() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut violations = Vec::new();
+    for path in rust_files(&root) {
+        let source = fs::read_to_string(&path).expect("read UI source");
+        for needle in [
+            "gpui_kit_theme::controls",
+            "Checkbox::new(",
+            "Radio::new(",
+            "RadioGroup::",
+        ] {
+            push_hits(&path, &source, needle, &mut violations);
+        }
+        for (index, line) in source.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            let hex_literal = line.split('#').skip(1).any(|tail| {
+                let digits: String = tail.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+                digits.len() == 6 || digits.len() == 8
+            });
+            if hex_literal || line.contains("rgb(") || line.contains("rgba(") {
+                violations.push(format!("{}:{}: {}", path.display(), index + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "buttons/choice bypassing gpui-kit-theme, or raw colour literals:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// **Menus come from the kit** (pilot surface 2, `gpui-kit-theme` ROADMAP
+/// step 7).
+///
+/// Menu content, checks, shortcuts and pick callbacks are the kit's `Item`
+/// model (`menu::menu_bar`, `menu::menu_button`,
+/// `menu::caption_theme_button`, `menu::context_menu`). The title bar is
+/// the kit strip itself: both popups (sections and theme) are the one
+/// canonical surface the kit draws, never a framework `PopupMenu` or a
+/// popover-anchored trigger built here. Building any of those by hand in
+/// the app would fork that model per application; the kit's own API is
+/// the only door.
+#[test]
+fn menus_come_from_the_kit() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut violations = Vec::new();
+    for path in rust_files(&root) {
+        let source = fs::read_to_string(&path).expect("read UI source");
+        for needle in [
+            "PopupMenu::build(",
+            "PopupMenuItem::",
+            "Entity<PopupMenu>",
+            "submenu_with_icon(",
+            "ContextMenuExt",
+            "menu_button_with_trigger(",
+            "popup_menu_entity(",
+            "popup_menu_bar(",
+            "popup_menu_trigger(",
+            "caption_menu_button(",
+        ] {
+            push_hits(&path, &source, needle, &mut violations);
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "menus bypassing gpui-kit-theme:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// **Fields and dropdowns come from the kit** (pilot surface 3).
+///
+/// Text fields render through `field::frameless_input`/`field::field_frame`
+/// (or the `Field` entity) and dropdowns through the `SelectField` entity;
+/// constructing a framework `Input`/`Select` element in the app would draw
+/// a second field chrome next to the family's. Owning an `InputState`/
+/// `SelectState` for subscriptions stays legal — only element construction
+/// is banned.
+#[test]
+fn fields_and_dropdowns_come_from_the_kit() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut violations = Vec::new();
+    for path in rust_files(&root) {
+        let source = fs::read_to_string(&path).expect("read UI source");
+        for needle in ["Input::new(", "Select::new("] {
+            push_hits(&path, &source, needle, &mut violations);
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "fields/dropdowns bypassing gpui-kit-theme:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// **Dialogs are hosted by the kit stack** (pilot surface 1, finished with
+/// the framework bridge).
+///
+/// The app owns modal state and supplies parts (title/body/footer); the
+/// overlay, Esc, focus trap and stacking belong to the framework dialog
+/// through `gpui_kit_theme::dialog::open_hosted`. A local card/layer shell
+/// would fork that behaviour per application.
+#[test]
+fn dialogs_are_hosted_by_the_kit() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut violations = Vec::new();
+    for path in rust_files(&root) {
+        let source = fs::read_to_string(&path).expect("read UI source");
+        for needle in ["dialog_layer(", "dialog_card(", "shell_layer("] {
+            push_hits(&path, &source, needle, &mut violations);
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "local dialog shells bypassing gpui-kit-theme:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// **Popovers, scrollbars, tooltips and button variants come from the kit.**
+///
+/// Anchored popups go through `menu::anchored_popup` on the canonical
+/// surface (`popup_surface`/`popup_row_button`); scrollbars through
+/// `scrollbar::vertical_scrollbar` with the `SCROLLBAR_WIDTH` gutter;
+/// tooltips through `tooltip::tooltip`; button variants and sizes are the
+/// kit's — a `.primary()`/`.small()` chain on a kit button would restyle it
+/// behind the family's back (`.ghost()` stays legal: the kit's compact icon
+/// button sanctions flattening with it). Framework paths belong to the
+/// prelude in `main.rs` (and the font-scale writes in `theme.rs`); anywhere
+/// else a `gpui_kit::component::` path is a bypass. Comment lines are prose
+/// about the rule, not breaches.
+#[test]
+fn popovers_scrollbars_tooltips_and_variants_come_from_the_kit() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut violations = Vec::new();
+    for path in rust_files(&root) {
+        let source = fs::read_to_string(&path).expect("read UI source");
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        for (index, line) in source.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            for needle in [
+                "Tooltip::new(",
+                "Scrollbar::vertical(",
+                "ScrollbarMode",
+                "Popover::new(",
+                ".primary(",
+                ".danger(",
+                ".warning(",
+                ".outline(",
+                ".link(",
+                ".xsmall(",
+                ".small(",
+                ".large(",
+                ".toggled(",
+            ] {
+                if line.contains(needle) {
+                    violations.push(format!(
+                        "{}:{}: `{}` — bypasses gpui-kit-theme (kit popover, scrollbar, \
+                         tooltip or button variant instead); line: {}",
+                        path.display(),
+                        index + 1,
+                        needle,
+                        line.trim()
+                    ));
+                }
+            }
+            if name != "main.rs" && name != "theme.rs" && line.contains("gpui_kit::component::") {
+                violations.push(format!(
+                    "{}:{}: framework path outside the prelude — the kit door instead; line: {}",
+                    path.display(),
+                    index + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "popovers/scrollbars/tooltips/variants bypassing gpui-kit-theme:\n{}",
+        violations.join("\n")
+    );
+}
+
 /// **Alphas, spacing and framework-theme reads come from the kit.**
 ///
 /// Stage 5 of the family contract (`gpui-kit-theme`): a view has no own
@@ -370,9 +569,15 @@ fn alphas_spacing_and_theme_reads_come_from_the_kit() {
                     ));
                 }
             }
-            let metric_read = ["font_size", "font_family", "mono_font_family", "mono_font_size", "line_height"]
-                .iter()
-                .any(|member| line.contains(member));
+            let metric_read = [
+                "font_size",
+                "font_family",
+                "mono_font_family",
+                "mono_font_size",
+                "line_height",
+            ]
+            .iter()
+            .any(|member| line.contains(member));
             if line.contains("cx.theme()") && !metric_read {
                 violations.push(format!(
                     "{at}: `cx.theme()` colour read — name the family role via `Colors`/`active_palette(cx)` \

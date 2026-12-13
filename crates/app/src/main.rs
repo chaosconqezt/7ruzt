@@ -8,6 +8,7 @@
 //! и она же перехватывает `MainWindowHandle` при автоматическом скриншоте.
 
 mod archive;
+mod biz;
 mod input;
 mod nav;
 mod theme;
@@ -18,6 +19,7 @@ mod ui_dialogs;
 mod ui_list;
 mod window;
 
+pub(crate) use std::cell::Cell;
 pub(crate) use std::collections::BTreeSet;
 pub(crate) use std::path::{Path, PathBuf};
 pub(crate) use std::sync::Arc;
@@ -39,49 +41,21 @@ pub(crate) use archiver_core::{
 // Трейты — по именам, а не `as _`: модули берут их через `prelude`,
 // а анонимные импорты глобом не подхватываются.
 pub(crate) use gpui_kit::assets::IconName;
-pub(crate) use gpui_kit::base::{Popover, h_flex, v_flex};
+pub(crate) use gpui_kit::base::{h_flex, v_flex};
 pub(crate) use gpui_kit::component::Sizable;
 pub(crate) use gpui_kit::component::WindowExt;
 pub(crate) use gpui_kit::component::button::{Button, ButtonVariants};
-pub(crate) use gpui_kit::component::checkbox::Checkbox;
-pub(crate) use gpui_kit::component::input::{Input, InputEvent, InputState};
+pub(crate) use gpui_kit::component::dialog::DialogId;
+pub(crate) use gpui_kit::component::input::{InputEvent, InputState};
 pub(crate) use gpui_kit::component::list::ListItem;
-pub(crate) use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-pub(crate) use gpui_kit::component::radio::{Radio, RadioGroup};
-pub(crate) use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 pub(crate) use gpui_kit::component::searchable_list::SearchableVec;
-pub(crate) use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-pub(crate) use gpui_kit::component::tooltip::Tooltip;
+pub(crate) use gpui_kit::component::select::{SelectEvent, SelectState};
 pub(crate) use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
-pub(crate) use gpui_kit::component::{ActiveTheme, Disableable, Icon, IndexPath, TitleBar};
+pub(crate) use gpui_kit::component::{ActiveTheme, Disableable, Icon, TitleBar};
 pub(crate) use gpui_kit::prelude::FluentBuilder;
 pub(crate) use gpui_kit::*;
 
-pub(crate) use crate::theme::{DIALOG_LABEL_W, FontScale, ThemePreference};
-
-/// Общие имена для всех модулей приложения.
-///
-/// Модулей немного, и они сгруппированы по смыслу; вместо десятка
-/// `use crate::archive::…` в каждом файле — один `use crate::prelude::*;`.
-/// Это внутренний prelude: наружу (в другие крейты) ничего не торчит.
-///
-/// `allow(unused_imports)`: prelude импортирует всё сразу, и часть имён
-/// конкретному модулю не нужна — это нормально для prelude, а не ошибка.
-#[allow(unused_imports)]
-pub(crate) mod prelude {
-    pub(crate) use crate::*;
-
-    pub(crate) use crate::archive::*;
-    pub(crate) use crate::input::*;
-    pub(crate) use crate::nav::*;
-    pub(crate) use crate::theme::*;
-    pub(crate) use crate::transfer::*;
-    pub(crate) use crate::ui::*;
-    pub(crate) use crate::ui_dialog_create::*;
-    pub(crate) use crate::ui_dialogs::*;
-    pub(crate) use crate::ui_list::*;
-    pub(crate) use crate::window::*;
-}
+pub(crate) use crate::theme::{FontScale, ThemePreference};
 
 fn main() {
     let launch = Launch::from_env();
@@ -162,7 +136,7 @@ fn main() {
             };
 
             // Сразу отдаём фокус списку: стрелки должны работать без предварительного клика.
-            let focus = view.read(cx).focus.clone();
+            let focus = view.read(cx).shell.focus.clone();
             window.focus(&focus, cx);
             view
         });
@@ -202,7 +176,7 @@ fn main() {
                     // выделения и автодействия увидят пустой список.
                     for _ in 0..200 {
                         let ready = cx.update(|cx| {
-                            let panel = &view_test.read(cx).panels[0];
+                            let panel = &view_test.read(cx).state.panels[0];
                             panel.loaded || panel.error.is_some()
                         });
                         if ready {
@@ -236,8 +210,10 @@ fn main() {
                         if let Some(text) = address_override.clone() {
                             view_test.update(cx, |this, cx| {
                                 this.edit_address(0, window, cx);
-                                if let Some(edit) = this.address_edit.as_ref() {
-                                    let input = edit.input.clone();
+                                if let Some(_edit) = this.state.address_edit.as_ref() {
+                                    let input = this.shell.address_inputs[0]
+                                        .clone()
+                                        .expect("edit_address created the input");
                                     input.update(cx, |state, cx| {
                                         state.set_value(text.clone(), window, cx);
                                     });
@@ -281,7 +257,7 @@ fn main() {
 
                         if auto_menu {
                             view_test.update(cx, |this, cx| {
-                                this.open_menu = Some(ui::TopMenu::View);
+                                this.shell.caption.open_section(ui::TopMenu::View.index());
                                 cx.notify();
                             });
                         }
@@ -757,89 +733,6 @@ mod tests_launch {
 //
 // Живёт отдельно от логики: это инструмент, а не поведение приложения.
 // Включается переменной `ARCHIVER_UI_LOG=1`, файл пишется рядом с exe.
-pub(crate) struct FrameMeter {
-    pub(crate) last_render: Instant,
-    pub(crate) frame_ms: f32,
-    pub(crate) render_ms: f32,
-    /// Когда пришло последнее нажатие клавиши — от него считается отклик.
-    pub(crate) key_at: Option<Instant>,
-    pub(crate) key_ms: f32,
-    /// Непрерывный замер (`ARCHIVER_FPS=1`): просим кадр каждый кадр.
-    pub(crate) fps_spin: bool,
-}
-
-impl FrameMeter {
-    pub(crate) fn new() -> Self {
-        Self {
-            last_render: Instant::now(),
-            frame_ms: 0.0,
-            render_ms: 0.0,
-            key_at: None,
-            key_ms: 0.0,
-            fps_spin: std::env::var_os("ARCHIVER_FPS").is_some_and(|value| value == "1"),
-        }
-    }
-
-    /// Начало кадра: сглаживает интервал между кадрами.
-    ///
-    /// В обычном режиме кадры рисуются только по изменению состояния, и всплески
-    /// «два кадра за 2 мс» дают фантастические 400 fps — такие интервалы не
-    /// считаем. Возвращает момент старта и «просить ли следующий кадр».
-    pub(crate) fn begin(&mut self) -> (Instant, bool) {
-        let now = Instant::now();
-        let delta = now.duration_since(self.last_render).as_secs_f32();
-        if delta > 0.004 && delta < 1.0 {
-            // Сглаживаем ИНТЕРВАЛ, а fps считаем из него: если сглаживать обе
-            // величины по отдельности, они расходятся (36 fps и 237 мс сразу).
-            let millis = delta * 1000.0;
-            self.frame_ms = if self.frame_ms <= 0.0 {
-                millis
-            } else {
-                self.frame_ms * 0.85 + millis * 0.15
-            };
-        }
-        self.last_render = now;
-        (now, self.fps_spin)
-    }
-
-    /// Конец кадра: стоимость сборки дерева и отклик ввода.
-    pub(crate) fn finish(&mut self, started: Instant) {
-        if let Some(pressed) = self.key_at.take() {
-            let echo = pressed.elapsed().as_secs_f32() * 1000.0;
-            self.key_ms = if self.key_ms <= 0.0 {
-                echo
-            } else {
-                self.key_ms * 0.7 + echo * 0.3
-            };
-        }
-
-        let spent = started.elapsed().as_secs_f32() * 1000.0;
-        self.render_ms = if self.render_ms <= 0.0 {
-            spent
-        } else {
-            self.render_ms * 0.85 + spent * 0.15
-        };
-    }
-
-    /// Текст для правого края статус-бара.
-    pub(crate) fn status_text(&self) -> String {
-        if self.fps_spin && self.frame_ms > 0.0 {
-            // Непрерывный замер: настоящая частота конвейера и стоимость кадра.
-            format!(
-                "{:.0} fps · {:.1} мс · кадр {:.1} мс",
-                1000.0 / self.frame_ms,
-                self.frame_ms,
-                self.render_ms
-            )
-        } else if self.key_ms > 0.0 {
-            // Отклик ввода важнее «fps»: именно он ощущается как тормоз.
-            format!("кадр {:.1} мс · ввод {:.0} мс", self.render_ms, self.key_ms)
-        } else {
-            format!("кадр {:.1} мс", self.render_ms)
-        }
-    }
-}
-
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 

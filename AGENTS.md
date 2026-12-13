@@ -27,8 +27,10 @@ CI (Windows, Linux, macOS) запускает те же fmt/clippy/тесты, �
 (fontconfig, freetype, xkbcommon, wayland, X11). В голом Linux-контейнере их нет,
 и правки в `crates/app/src/**` компилятором не проверяются. Логику, которую можно
 вынести из окна, выносите в `archiver-core` и покрывайте тестами там. Живое окно,
-скриншоты и визуальная приёмка — человек: `scripts/shot.ps1` и
-`scripts/test-app.ps1` на Windows.
+скриншоты и визуальная приёмка — человек (автоматизация запуска
+`--press`/`--dump-state`/… в pure-порте вырезана: остались путь
+и `--theme=`/`--font=`; `scripts/shot.ps1` под это обновляется на этапе 8,
+см. `doc/pure-port.md`).
 
 ## 3. Ловушки
 
@@ -55,20 +57,28 @@ CI (Windows, Linux, macOS) запускает те же fmt/clippy/тесты, �
 
 ## 5. Семейный интерфейс
 
-Источник визуальных правил — `../gpui-kit-theme/skills/ui/SKILL.md`, порядок
-переноса — `../gpui-kit-theme/PORTING.md`. Палитру читайте через
-`gpui_kit_theme::active_palette`, темы и пункты меню — из `ThemePreference`,
-контролы и диалоги — через `controls` и `dialog`. Не заводите вторую палитру,
-шрифты, спиннеры и анимированные скелетоны. Файловые курсор и пометки берут
-цвета через `gpui_kit_theme::list`; состояние выбора принадлежит приложению.
+Источник визуальных правил — `../xgpui-pure-theme/skills/ui/SKILL.md`.
+GUI строится на чистом xgpui 7 + семейном ките `xgpui-pure-theme`
+(`../xgpui-pure-theme`, path-зависимость): палитра и кегль — `PureTheme`
+(приложение берёт `Colors` из `theme.rs`, роли темы 1:1), тема — локальный
+`ThemePreference` (System/Light/Dark в `biz/state.rs`), кнопки и выбор —
+`button`/`choice`, диалоги — `dialog` (`modal_overlay_ext`, `alert_dialog`),
+поля — `field` (`TextFieldHandle`), выпадающие списки — `select`, деревья —
+`tree`, меню — `menu`. Не заводите вторую палитру, шрифты, спиннеры и
+анимированные скелетоны. Файловые курсор и пометки берут цвета через
+`xgpui_pure_theme::list` (`RowLook`, `row_name_foreground`); состояние выбора
+принадлежит приложению (biz). Конкретные запреты — `crates/app/tests/ui_rules.rs`.
 
-Необязательный `custom-theme.json`: `%APPDATA%/7ruzt` на Windows,
-`~/Library/Application Support/7ruzt` на macOS, `$XDG_CONFIG_HOME/7ruzt`
-(либо `~/.config/7ruzt`) на Linux. Он загружается при каждом применении темы;
-ошибка выводится в stderr и используется встроенный набор.
+`custom-theme.json` и Gray-палитра вырезаны в pure-порте: загрузчика нет,
+тема — только встроенная палитра кита (System следит за оформлением ОС
+через `window.appearance()`/`observe_window_appearance`).
 
-Заголовок использует семейную полосу `menu::popup_menu_bar` и триггеры
-`menu::popup_menu_trigger`, а вложенные меню остаются `PopupMenu`, чтобы
-сохранить фокус и клавиатуру. Поля форм используют `controls::field_frame`;
-встроенное переименование остаётся отдельным полем в строке списка.
+Заголовок — китовая полоса `title_bar`: приложение заполняет слоты
+(меню — `menu()` на `MenuState`, тема — иконка-триггер), открытое состояние,
+попап, якорение и фокус — в ките; приложение даёт пункты своей модели
+(`MenuEntry` → `xgpui_pure_theme::MenuItem` через конвертер). Поля форм —
+китовые `text_field`/`field_frame` на `TextFieldHandle`;
+встроенное переименование остаётся frameless-полем в строке списка.
 Окна, диалоги, масштаб текста и меню требуют визуальной проверки на платформах.
+Ход и решения порта — `doc/pure-port.md`; доки описывают целевое pure-состояние,
+расхождение дока с кодом до завершения этапа = баг этапа, а не повод вернуть gpui-kit.
